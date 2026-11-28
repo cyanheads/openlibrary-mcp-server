@@ -40,30 +40,26 @@ export function bookSearchCriteria(
   return criteria;
 }
 
-/** A works-search `query` term Open Library cannot answer. */
-export interface LeadingWildcard {
-  readonly field: 'query';
-  /** The term as written. */
-  readonly term: string;
-}
-
 /**
- * The first `query` term that begins with `*` and another character and reaches Open Library under
- * no field, where it answers HTTP 500, or `undefined` when there is none. A term under a field
- * (`title:*story`, `subject:*story`) is sent: one field's expansion can finish inside upstream's
- * deadline, so it answers 200 as often as 500, and a retry often finds it warm. The `title` filter
- * is such a fielded search, and the other criteria and a lone `*` reach upstream fine. A query
- * shorter than three characters is sent too: upstream refuses it with HTTP 422 before reading it,
- * which `invalid_search_query` reports.
+ * The first term of a works-search `query`, as written, that begins with `*` and another character
+ * and reaches Open Library under no field, where it answers HTTP 500, or `undefined` when there is
+ * none. A term under a field (`title:*story`, `subject:*story`) is sent: one field's expansion can
+ * finish inside upstream's deadline, so it answers 200 as often as 500, and a retry often finds it
+ * warm. The `title` filter is such a fielded search, and the other criteria and a lone `*` reach
+ * upstream fine, so only the `query` is read. A query shorter than three characters is sent too:
+ * upstream refuses it with HTTP 422 before reading it, which `invalid_search_query` reports.
+ *
+ * Upstream parses the query and falls back to the escaped reading when it cannot; it also turns a
+ * query with no field whose digits and X's spell an ISBN into an ISBN lookup, which carries no
+ * wildcard.
  */
-export function findLeadingWildcard(
-  criteria: Partial<Record<BookSearchCriterion, string>>,
-): LeadingWildcard | undefined {
-  const { query } = criteria;
+export function findLeadingWildcard(query: string | undefined): string | undefined {
   // Upstream counts code points toward its 3-character minimum, as Python's len() does.
   if (query === undefined || [...query].length < 3) return;
-  const term = queryLeadingWildcard(query);
-  return term === undefined ? undefined : { field: 'query', term };
+  const scan = scanQuery(query);
+  if (scan === undefined) return isIsbnShaped(query) ? undefined : plainLeadingWildcard(query);
+  if (scan.term === undefined || (!scan.fielded && isIsbnShaped(query))) return;
+  return scan.term;
 }
 
 const SPACE = /\s/;
@@ -84,18 +80,6 @@ function plainLeadingWildcard(text: string): string | undefined {
     start = -1;
   }
   return;
-}
-
-/**
- * The first leading-wildcard term Open Library would search for in a `query`. Upstream parses the
- * query and falls back to the escaped reading when it cannot; it also turns a query with no field
- * whose digits and X's spell an ISBN into an ISBN lookup, which carries no wildcard.
- */
-function queryLeadingWildcard(query: string): string | undefined {
-  const scan = scanQuery(query);
-  if (scan === undefined) return isIsbnShaped(query) ? undefined : plainLeadingWildcard(query);
-  if (scan.term === undefined || (!scan.fielded && isIsbnShaped(query))) return;
-  return scan.term;
 }
 
 /**

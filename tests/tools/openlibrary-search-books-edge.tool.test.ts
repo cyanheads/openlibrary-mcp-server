@@ -788,6 +788,7 @@ describe('openlibrarySearchBooks — leading wildcards', () => {
     [{ query: 'title:love *story' }, 'q', 'title:love *story'],
     [{ query: '*s' }, 'q', '*s'],
     [{ title: '*story' }, 'title', '*story'],
+    [{ query: 'love', title: '*story' }, 'title', '*story'],
     [{ author: '*ing' }, 'author', '*ing'],
     [{ subject: '*story' }, 'subject', '*story'],
     [{ publisher: '*ing' }, 'publisher', '*ing'],

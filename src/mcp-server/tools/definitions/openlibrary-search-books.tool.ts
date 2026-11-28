@@ -283,13 +283,13 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
         'The search has no criterion: query, title, author, subject, publisher, and isbn are all absent or blank.',
       );
     }
-    const wildcard = findLeadingWildcard(criteria);
-    if (wildcard) {
+    const wildcard = findLeadingWildcard(criteria.query);
+    if (wildcard !== undefined) {
       throw ctx.fail(
         'leading_wildcard',
-        `The ${wildcard.field} term ${wildcard.term} begins with a * wildcard.`,
+        `The query term ${wildcard} begins with a * wildcard.`,
         undefined,
-        { literals: [wildcard.term] },
+        { literals: [wildcard] },
       );
     }
     ctx.log.info('Searching books', {

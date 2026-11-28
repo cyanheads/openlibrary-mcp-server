@@ -91,7 +91,7 @@ describe('findLeadingWildcard', () => {
     ['*fox 0140449136', '*fox'],
     ['*story 0000000000', '*story'],
   ])('refuses the query %j at %j', (query, term) => {
-    expect(findLeadingWildcard({ query })).toEqual({ field: 'query', term });
+    expect(findLeadingWildcard(query)).toBe(term);
   });
 
   it.each([
@@ -134,31 +134,11 @@ describe('findLeadingWildcard', () => {
     '(*story',
     '-*story)',
   ])('sends the query %j', (query) => {
-    expect(findLeadingWildcard({ query })).toBeUndefined();
+    expect(findLeadingWildcard(query)).toBeUndefined();
   });
 
-  // Upstream searches the title filter as a title-fielded group, which answers like title:(…).
-  it.each(['*story', 'love *story*', '"love *story"', 'story*', '-*story', '*', ' \t'])(
-    'sends the title %j',
-    (title) => {
-      expect(findLeadingWildcard({ title })).toBeUndefined();
-    },
-  );
-
-  it('reads only the query', () => {
-    expect(
-      findLeadingWildcard({
-        title: '*story',
-        author: '*ing',
-        subject: '*story',
-        publisher: '*ing',
-        isbn: '*0140449136',
-      }),
-    ).toBeUndefined();
-    expect(findLeadingWildcard({ query: 'a *b', title: '*c' })).toEqual({
-      field: 'query',
-      term: '*b',
-    });
+  it('sends a search without a query', () => {
+    expect(findLeadingWildcard(undefined)).toBeUndefined();
   });
 
   it.each([
@@ -174,12 +154,9 @@ describe('findLeadingWildcard', () => {
     ['bound fields', (size: number) => 'Subject:a *b '.repeat(size / 13)],
     ['refused terms', (size: number) => '*a '.repeat(size / 3)],
   ])(
-    'scans a query and a title of %s in linear time',
+    'scans a query of %s in linear time',
     (_shape, make) => {
-      expectLinearTime(make, (text) => {
-        findLeadingWildcard({ query: text });
-        findLeadingWildcard({ title: text });
-      });
+      expectLinearTime(make, (text) => findLeadingWildcard(text));
     },
     0,
   );

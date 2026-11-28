@@ -88,7 +88,7 @@ Every request runs through one fetch path: `fetchWithTimeout` inside `withRetry`
 
 | Call site | TTL | Stored only when |
 |:----------|:----|:-----------------|
-| Work, author, and edition records, every merge-redirect hop | 24 h | the body has `key` and no `error` |
+| Work and author records, every merge-redirect hop | 24 h | the body has `key` and no `error` |
 | Bibkeys (`/api/books.json`) | 24 h | every requested bibkey resolved (`details.key` present) |
 | Editions page, author works page | 1 h | `entries` is non-empty |
 | Book search page, author search | 15 min | `docs` is non-empty |
@@ -296,7 +296,7 @@ The `availability` object shape (when present): `status` (required — observed 
 **Errors:**
 - `no_search_criteria` — `ValidationError`: every one of `query`, `title`, `author`, `subject`, `publisher`, and `isbn` is absent or blank; `language` and `sort` alone count as no criterion. Raised before any request; the echo and notices describe the criteria actually sent.
 - `unknown_language_code` — `ValidationError`: a `language` value has no Open Library equivalent — a 2-letter code with no MARC translation, or a 3-letter code that is neither one of the 513 Open Library language records (`language-records.ts`, a dated snapshot; it includes `cmn`, `yue`, `und`, and `mul`) nor one of the five MARC codes no record carries (`zxx` and the obsolete `ajm`, `kus`, `max`, `tru`, sent as given and answering an empty page). The 20 ISO 639-2/T codes (`deu`, `fra`, …) map to MARC in any case. Raised in the service before any request.
-- `leading_wildcard` — `ValidationError`: a `query` term outside a quoted phrase and outside any field begins with `*` and another character. Raised before any request, with the term in the error data. Recovery: move the `*` to the end of the term (`story*` rather than `*story`) or remove it.
+- `leading_wildcard` — `ValidationError`: a `query` term outside a quoted phrase and outside any field begins with `*` and another character. Raised before any request; the message names the term, as a code span in `content[]`. Recovery: move the `*` to the end of the term (`story*` rather than `*story`) or remove it.
 - `invalid_search_query` — `ValidationError`: the search endpoint returned HTTP 422. Only validated upstream validation messages are exposed; malformed detail receives a generic recovery message. Filter searches with a blank `query` are supported.
 
 **Leading wildcard:** a term that begins with `*` plus another character makes Open Library expand it across a field's whole vocabulary. Unfielded, the expansion runs over every default field and outlasts upstream's ~10 s cutoff on every attempt, answering HTTP 500, so `findLeadingWildcard` (`search-criteria.ts`) refuses it before any request. Under one field (`title:*story`, `author:*ing`, the `title` filter) it often finishes, and a retry often finds it warm, so those are sent.

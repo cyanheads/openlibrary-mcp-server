@@ -4,7 +4,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { config, parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
+import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
 
 const ServerConfigSchema = z.object({
   clampLimits: z
@@ -23,10 +23,12 @@ const ServerConfigSchema = z.object({
 
 let _config: z.infer<typeof ServerConfigSchema> | undefined;
 
-/** Resolve operator settings after framework dotenv loading, before tool schemas are built. */
+/**
+ * Resolve operator settings. Tool schemas fix their limits on import, before
+ * `createApp()` runs; `parseEnvConfig` loads `./.env` on its first read, so that
+ * call already sees `.env` values on Node as on Bun.
+ */
 export function getServerConfig(): z.infer<typeof ServerConfigSchema> {
-  // Tool schemas are constructed on import; load the framework's .env before fixing their limits.
-  void config.environment;
   _config ??= parseEnvConfig(ServerConfigSchema, {
     clampLimits: 'OPENLIBRARY_CLAMP_LIMITS',
     userAgent: 'OPENLIBRARY_USER_AGENT',

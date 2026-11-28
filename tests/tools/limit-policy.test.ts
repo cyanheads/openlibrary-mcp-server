@@ -4,7 +4,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,24 +130,24 @@ describe('real runtime startup policy', () => {
   const project = fileURLToPath(new URL('../../', import.meta.url));
   let scratchRoot: string;
   let bundle: string;
+  let server: string;
 
   beforeAll(() => {
     scratchRoot = mkdtempSync(join(tmpdir(), 'openlibrary-limit-policy-'));
     const built = mkdtempSync(join(scratchRoot, 'startup-'));
     bundle = join(built, 'search-authors.mjs');
+    server = join(built, 'index.mjs');
     symlinkSync(join(project, 'node_modules'), join(built, 'node_modules'), 'dir');
-    execFileSync(
-      'bun',
-      [
-        'build',
-        './src/mcp-server/tools/definitions/openlibrary-search-authors.tool.ts',
-        '--target=node',
-        '--packages=external',
-        '--outfile',
-        bundle,
-      ],
-      { cwd: project, timeout: 30_000 },
-    );
+    for (const [entry, outfile] of [
+      ['./src/mcp-server/tools/definitions/openlibrary-search-authors.tool.ts', bundle],
+      ['./src/index.ts', server],
+    ] as const) {
+      execFileSync(
+        'bun',
+        ['build', entry, '--target=node', '--packages=external', '--outfile', outfile],
+        { cwd: project, timeout: 30_000 },
+      );
+    }
   });
 
   afterAll(() => {
@@ -184,6 +184,25 @@ describe('real runtime startup policy', () => {
       );
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain('OPENLIBRARY_CLAMP_LIMITS');
+    });
+
+    // Tool definitions read server config on import, before createApp() opens its
+    // startup boundary; a .env that cannot be loaded must still stop startup there.
+    it(`${runtime} stops startup on an unreadable .env with the configuration banner`, () => {
+      const cwd = mkdtempSync(join(scratchRoot, `${runtime}-unreadable-`));
+      mkdirSync(join(cwd, '.env'));
+      const env: NodeJS.ProcessEnv = { ...process.env, MCP_TRANSPORT_TYPE: 'stdio' };
+      delete env.OPENLIBRARY_CLAMP_LIMITS;
+      const result = spawnSync(runtime, [server], {
+        cwd,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Configuration error — server failed to start');
+      expect(result.stderr).toContain('Failed to load .env from the working directory.');
     });
   }
 });

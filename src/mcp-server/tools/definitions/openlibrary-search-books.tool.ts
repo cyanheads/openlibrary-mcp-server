@@ -17,7 +17,10 @@ import {
 } from '@/mcp-server/tools/limit-policy.js';
 import { normalizeLanguageCode } from '@/services/open-library/language-codes.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
-import { bookSearchCriteria } from '@/services/open-library/search-criteria.js';
+import {
+  bookSearchCriteria,
+  findLeadingWildcard,
+} from '@/services/open-library/search-criteria.js';
 
 /** Text label for each availability flag, in the order `format()` renders them. */
 const AVAILABILITY_FLAG_LABELS = [
@@ -40,7 +43,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .string()
       .optional()
       .describe(
-        'Full-text search query. Supports Solr field prefixes: title:, author:, subject:, publisher:, isbn:, language: (MARC codes), plus ia:<ia_identifier> (the work holding an Internet Archive scan, with that scan\'s edition in matching_edition), author_key:<author_id> (one author\'s works; pair with sort "editions" to rank them), first_publish_year:[1900 TO 1950] (an era), and ebook_access:public (freely readable). Omit, or leave blank, to search by title, author, subject, publisher, or isbn instead.',
+        'Full-text search query. Supports Solr field prefixes: title:, author:, subject:, publisher:, isbn:, language: (MARC codes), plus ia:<ia_identifier> (the work holding an Internet Archive scan, with that scan\'s edition in matching_edition), author_key:<author_id> (one author\'s works; pair with sort "editions" to rank them), first_publish_year:[1900 TO 1950] (an era), and ebook_access:public (freely readable). A * wildcard goes at the end of a term (story*): a term that begins with * (*story) is refused before any request unless it sits in a quoted phrase or under a field (subject:*story). Omit, or leave blank, to search by title, author, subject, publisher, or isbn instead.',
       ),
     title: z
       .string()
@@ -224,6 +227,13 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
         'Supply a non-blank query, title, author, subject, publisher, or isbn; language and sort narrow or order a search and need one of those beside them.',
     },
     {
+      reason: 'leading_wildcard',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A query term outside a quoted phrase and outside any field begins with * and another character, which Open Library cannot search.',
+      recovery:
+        'Move the * to the end of the term (story* rather than *story) or remove it; Open Library cannot search a query term outside any field that begins with *.',
+    },
+    {
       reason: 'invalid_search_query',
       code: JsonRpcErrorCode.ValidationError,
       when: 'Open Library rejects the search query with HTTP 422.',
@@ -271,6 +281,15 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       throw ctx.fail(
         'no_search_criteria',
         'The search has no criterion: query, title, author, subject, publisher, and isbn are all absent or blank.',
+      );
+    }
+    const wildcard = findLeadingWildcard(criteria);
+    if (wildcard) {
+      throw ctx.fail(
+        'leading_wildcard',
+        `The ${wildcard.field} term ${wildcard.term} begins with a * wildcard.`,
+        undefined,
+        { literals: [wildcard.term] },
       );
     }
     ctx.log.info('Searching books', {

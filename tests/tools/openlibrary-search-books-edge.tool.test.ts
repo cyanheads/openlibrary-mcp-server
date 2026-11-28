@@ -6,7 +6,9 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openlibrarySearchAuthors } from '@/mcp-server/tools/definitions/openlibrary-search-authors.tool.js';
 import { openlibrarySearchBooks } from '@/mcp-server/tools/definitions/openlibrary-search-books.tool.js';
+import { openlibrarySearchInside } from '@/mcp-server/tools/definitions/openlibrary-search-inside.tool.js';
 import { initOpenLibraryService } from '@/services/open-library/open-library-service.js';
 
 /** Minimal valid work result. */
@@ -52,9 +54,9 @@ describe('openlibrarySearchBooks — edge cases and security', () => {
       await import('@/services/open-library/open-library-service.js')
     ).getOpenLibraryService();
     vi.spyOn(svc, 'searchBooks').mockResolvedValueOnce({ total: 0, offset: 0, works: [] });
-    const result = await runToolContract(openlibrarySearchBooks, { query: '*Book*\n# literal' });
+    const result = await runToolContract(openlibrarySearchBooks, { query: 'x*Book*\n# literal' });
     const text = contentText(result);
-    expect(text).toContain('\\*Book\\*\\\n> \\# literal');
+    expect(text).toContain('x\\*Book\\*\\\n> \\# literal');
   });
   it('renders every literal value including multiline work and selected-edition fields', async () => {
     initOpenLibraryService();
@@ -717,5 +719,119 @@ describe('openlibrarySearchBooks — blank criteria', () => {
     });
     expect(contentText(result)).toContain('"qqq"');
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The leading-wildcard rule's wiring: an unfielded query term Open Library cannot search fails
+ * before any request, and every shape it can answer is sent as given — fielded terms and the title
+ * filter included. The rule itself is tabled in tests/services/search-criteria.test.ts.
+ */
+describe('openlibrarySearchBooks — leading wildcards', () => {
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  const sentUrl = () => new URL(String(fetchSpy.mock.calls[0]?.[0]));
+
+  beforeEach(() => {
+    initOpenLibraryService();
+    fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ numFound: 0, start: 0, docs: [] }));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    [{ query: '*story' }, 'query', '*story'],
+    [{ query: 'love *story*' }, 'query', '*story*'],
+    [{ query: '*story*' }, 'query', '*story*'],
+    [{ query: 'story *love' }, 'query', '*love'],
+    [{ query: 'love OR *story' }, 'query', '*story'],
+    [{ query: '-*story' }, 'query', '*story'],
+    [{ query: '+*story' }, 'query', '*story'],
+    [{ query: '(*story)' }, 'query', '*story'],
+    [{ query: '*:*' }, 'query', '*:*'],
+    [{ query: 'title:"love" *story' }, 'query', '*story'],
+  ] as const)(
+    'fails %j as leading_wildcard before any request, naming %s and %s on both surfaces',
+    async (input, field, term) => {
+      const result = await runToolContract(openlibrarySearchBooks, input);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          message: `The ${field} term ${term} begins with a * wildcard.`,
+          data: {
+            reason: 'leading_wildcard',
+            recovery: {
+              hint: 'Move the * to the end of the term (story* rather than *story) or remove it; Open Library cannot search a query term outside any field that begins with *.',
+            },
+          },
+        },
+      });
+      const text = contentText(result);
+      expect(text).toContain(`The ${field} term \`${term}\` begins with a \\* wildcard.`);
+      expect(text).toContain('Move the \\* to the end of the term');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [{ query: 'story*' }, 'q', 'story*'],
+    [{ query: '"*story"' }, 'q', '"*story"'],
+    [{ query: 'subject:*story' }, 'q', 'subject:*story'],
+    [{ query: 'subject:love *story' }, 'q', 'subject:love *story'],
+    [{ query: 'publisher:*ing' }, 'q', 'publisher:*ing'],
+    [{ query: '?tory' }, 'q', '?tory'],
+    [{ query: 'st?ry' }, 'q', 'st?ry'],
+    [{ query: '*0140449136' }, 'q', '*0140449136'],
+    [{ query: 'title:*story' }, 'q', 'title:*story'],
+    [{ query: 'author:*ing' }, 'q', 'author:*ing'],
+    [{ query: 'title:love *story' }, 'q', 'title:love *story'],
+    [{ query: '*s' }, 'q', '*s'],
+    [{ title: '*story' }, 'title', '*story'],
+    [{ author: '*ing' }, 'author', '*ing'],
+    [{ subject: '*story' }, 'subject', '*story'],
+    [{ publisher: '*ing' }, 'publisher', '*ing'],
+    [{ isbn: '*0140449136' }, 'isbn', '*0140449136'],
+  ] as const)('sends %j as given, in %s', async (input, param, sent) => {
+    const result = await runToolContract(openlibrarySearchBooks, input);
+    expect(result.isError).toBeFalsy();
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expect(sentUrl().searchParams.get(param)).toBe(sent);
+  });
+
+  it.each(['*', '*s', '**'])(
+    'keeps the too-short query %j on the upstream 422 path: one request, then invalid_search_query',
+    async (query) => {
+      fetchSpy.mockResolvedValue(
+        Response.json(
+          { detail: [{ msg: 'Query too short, must be at least 3 characters' }] },
+          { status: 422 },
+        ),
+      );
+      const result = await runToolContract(openlibrarySearchBooks, { query });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(sentUrl().searchParams.get('q')).toBe(query);
+      expect(result.structuredContent).toMatchObject({
+        error: { data: { reason: 'invalid_search_query' } },
+      });
+    },
+  );
+
+  it('leaves the author and search-inside searches as they were', async () => {
+    fetchSpy.mockImplementation(async () =>
+      Response.json({ numFound: 0, start: 0, docs: [], hits: { total: 0, hits: [] } }),
+    );
+    await runToolContract(openlibrarySearchAuthors, { query: '*ing' });
+    await runToolContract(openlibrarySearchInside, { query: '*story' });
+    const sent: URL[] = fetchSpy.mock.calls.map((call: unknown[]) => new URL(String(call[0])));
+    expect(sent.map((url) => [url.pathname, url.searchParams.get('q')])).toEqual([
+      ['/search/authors.json', '*ing'],
+      ['/search/inside.json', '*story'],
+    ]);
+  });
+
+  it('states the rule in the query description, and none in the title description', () => {
+    expect(openlibrarySearchBooks.input.shape.query.description).toContain('*story');
+    expect(openlibrarySearchBooks.input.shape.title.description).not.toContain('*');
   });
 });

@@ -3,6 +3,7 @@
  * @module tests/tools/openlibrary-get-edition.tool.test
  */
 
+import { tool, type z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -172,6 +173,30 @@ describe('openlibraryGetEdition', () => {
     });
   });
 
+  // Open Library answers a failure of its batch lookup with the same empty body as a batch that
+  // matched nothing, and imports a missed ISBN for a later request, so a miss earns one retry.
+  it('tells an all-miss batch to retry once before treating its identifiers as absent', async () => {
+    vi.spyOn(getOpenLibraryService(), 'getEditionsByIdentifiers').mockResolvedValueOnce({
+      editions: [],
+      unresolved: ['9780553103540'],
+      authorGaps: NO_GAPS,
+    });
+
+    const result = await runToolContract(openlibraryGetEdition, {
+      identifiers: ['9780553103540'],
+      id_type: 'isbn',
+    });
+    const clause = 'Retry the call once before treating the identifiers as absent';
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'not_found', recovery: { hint: expect.stringContaining(clause) } } },
+    });
+    const text = JSON.stringify(result.content);
+    expect(text).toContain(clause);
+    expect(text).toContain('batch lookup');
+    expect(text).toContain('imported');
+    expect(text).toContain('verify the identifier values');
+  });
+
   // ─── Author enrichment notice ──────────────────────────────────────────────
 
   it('names the failed and the skipped editions in one notice, keeping the editions', async () => {
@@ -300,6 +325,75 @@ describe('openlibraryGetEdition', () => {
 
   it('rejects an empty identifiers array at the schema', () => {
     expect(() => openlibraryGetEdition.input.parse({ identifiers: [], id_type: 'isbn' })).toThrow();
+  });
+
+  // ─── Argument aliases ───────────────────────────────────────────────────────
+
+  it.each(['id', 'id_value'])(
+    'answers a single identifier sent as %s exactly as it answers identifiers',
+    async (alias) => {
+      const spy = vi.spyOn(getOpenLibraryService(), 'getEditionsByIdentifiers').mockResolvedValue({
+        editions: [{ ...FULL_EDITION, identifier: '978-0553103540' }],
+        unresolved: [],
+        authorGaps: NO_GAPS,
+      });
+
+      // The call as a client sends it: the alias stands where the schema names identifiers.
+      const sent: Record<string, unknown> = { [alias]: '978-0553103540', id_type: 'isbn' };
+      const aliased = await runToolContract(
+        openlibraryGetEdition,
+        sent as unknown as z.input<typeof openlibraryGetEdition.input>,
+      );
+      const canonical = await runToolContract(openlibraryGetEdition, {
+        identifiers: ['978-0553103540'],
+        id_type: 'isbn',
+      });
+
+      expect(aliased.isError).toBeFalsy();
+      expect(spy.mock.calls.map(([identifiers, idType]) => [identifiers, idType])).toEqual([
+        [['978-0553103540'], 'isbn'],
+        [['978-0553103540'], 'isbn'],
+      ]);
+      expect(aliased.structuredContent).toEqual(canonical.structuredContent);
+      expect(aliased.content).toEqual(canonical.content);
+    },
+  );
+
+  it('advertises the same inputSchema it would without the aliases', () => {
+    const { inputAliases, ...withoutAliases } = openlibraryGetEdition;
+    expect(inputAliases).toEqual({ id: 'identifiers', id_value: 'identifiers' });
+    const twin = tool(openlibraryGetEdition.name, withoutAliases);
+    /** The projection the MCP SDK builds a `tools/list` entry's inputSchema from. */
+    const listed = (definition: typeof twin) =>
+      JSON.stringify(definition.input['~standard'].jsonSchema.input({ target: 'draft-2020-12' }));
+    expect(listed(openlibraryGetEdition)).toBe(listed(twin));
+    const schema = JSON.parse(listed(openlibraryGetEdition)) as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(Object.keys(schema.properties)).toEqual(['identifiers', 'id_type']);
+    expect(schema.required).toEqual(['identifiers', 'id_type']);
+  });
+
+  it.each([
+    [{ id: '9780553103540' }, 'id is an alias of identifiers; send one of them, not both.'],
+    [{ id: '9780553103540', id_value: '9780553103540' }, 'send only one of them.'],
+  ])('rejects %j sent beside identifiers, naming the alias', async (aliases, sentence) => {
+    const spy = vi.spyOn(getOpenLibraryService(), 'getEditionsByIdentifiers');
+    const result = await runToolContract(openlibraryGetEdition, {
+      ...aliases,
+      identifiers: ['9780553103540'],
+      id_type: 'isbn',
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.InvalidParams,
+        data: { recovery: { hint: expect.stringContaining(sentence) } },
+      },
+    });
+    expect(JSON.stringify(result.content)).toContain(sentence);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   // ─── format() ───────────────────────────────────────────────────────────────

@@ -131,6 +131,25 @@ describe('openlibraryGetEdition — edge cases', () => {
     },
   );
 
+  // The remainder hint replaces the contract recovery, so it carries the same retry-once guidance.
+  it('tells an all-miss batch with a remainder to retry its processed identifiers once', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => `OL${i + 1}M`);
+    vi.spyOn(getOpenLibraryService(), 'getEditionsByIdentifiers').mockResolvedValue({
+      editions: [],
+      unresolved: first,
+      authorGaps: { failed: [], skipped: [] },
+    });
+    const result = await runToolContract(openlibraryGetEdition, {
+      identifiers: [...first, 'OL51M'],
+      id_type: 'olid',
+    });
+    const clause = 'Retry the processed identifiers once before treating them as absent';
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'not_found', recovery: { hint: expect.stringContaining(clause) } } },
+    });
+    expect(textOf(result)).toContain(clause);
+  });
+
   it('counts malformed inputs as processed slots and retains case variants without false duplicate-only clamp', async () => {
     const spy = vi.spyOn(getOpenLibraryService(), 'getEditionsByIdentifiers').mockResolvedValue({
       editions: [FULL_EDITION],

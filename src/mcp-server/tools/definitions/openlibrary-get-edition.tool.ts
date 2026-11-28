@@ -98,6 +98,7 @@ export const openlibraryGetEdition = tool('openlibrary_get_edition', {
         'Identifier type shared by every entry in identifiers. "isbn" handles both ISBN-10 and ISBN-13. "olid" is the native Open Library edition ID (OL…M). Mixing types within one call is not supported — issue one call per type.',
       ),
   }),
+  inputAliases: { id: 'identifiers', id_value: 'identifiers' },
   output: z.object({
     unprocessed: z
       .array(z.string())
@@ -268,7 +269,7 @@ export const openlibraryGetEdition = tool('openlibrary_get_edition', {
       code: JsonRpcErrorCode.NotFound,
       when: 'No identifier in the batch resolved to an edition.',
       recovery:
-        'Verify the identifier values or try searching by title/author with openlibrary_search_books.',
+        'Retry the call once before treating the identifiers as absent: Open Library answers a failure of its batch lookup exactly as it answers a miss, and a missed ISBN may be imported in time for a later request. If they miss again, verify the identifier values or try searching by title/author with openlibrary_search_books.',
     },
     {
       reason: 'invalid_identifier',
@@ -349,7 +350,7 @@ export const openlibraryGetEdition = tool('openlibrary_get_edition', {
           ? {
               unprocessed,
               recovery: {
-                hint: `${batchNotice}\n${unprocessed.map((identifier, index) => `Unprocessed identifier ${index + 1}: ${identifier === '' ? '""' : identifier}`).join('\n')}\n${allMalformed ? 'Correct the malformed identifier formats before retrying them.' : 'Verify missing identifiers or search with openlibrary_search_books.'}`,
+                hint: `${batchNotice}\n${unprocessed.map((identifier, index) => `Unprocessed identifier ${index + 1}: ${identifier === '' ? '""' : identifier}`).join('\n')}\n${allMalformed ? 'Correct the malformed identifier formats before retrying them.' : 'Retry the processed identifiers once before treating them as absent: Open Library answers a failure of its batch lookup exactly as it answers a miss. If they miss again, verify them or search with openlibrary_search_books.'}`,
               },
             }
           : undefined,

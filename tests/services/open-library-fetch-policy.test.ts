@@ -24,6 +24,7 @@ import {
   initOpenLibraryService,
   RETRY_DEADLINE_MS,
 } from '@/services/open-library/open-library-service.js';
+import { CACHE_TTL_MS, type CacheSite } from '@/services/open-library/response-cache.js';
 
 type FetchArgs = Parameters<typeof globalThis.fetch>;
 
@@ -695,6 +696,47 @@ function authorRecord(url: string, name: string): Response {
   return json({ key: /\/authors\/OL\d+A/.exec(url)?.[0], type: { key: '/type/author' }, name });
 }
 
+/**
+ * Editions `OL1000M`, `OL1001M`, … listing no authors, the `i`th naming
+ * `workKeys[i]` as its parent work — repeat a key to give several editions one work.
+ */
+function editionsOfWorks(workKeys: string[]) {
+  const identifiers: string[] = [];
+  const bibkeys: Record<string, unknown> = {};
+  workKeys.forEach((workKey, i) => {
+    const editionId = `OL${1000 + i}M`;
+    identifiers.push(editionId);
+    bibkeys[`OLID:${editionId}`] = {
+      details: { key: `/books/${editionId}`, title: `Title ${i}`, works: [{ key: workKey }] },
+    };
+  });
+  return { identifiers, bibkeys };
+}
+
+/** Counts, from now on, the batch's lookup-failure warnings logged through `ctx`. */
+function watchFailureWarnings(ctx: ReturnType<typeof createMockContext>): () => number {
+  const warning = vi.spyOn(ctx.log, 'warning');
+  return () =>
+    warning.mock.calls.filter(([msg]) => msg.startsWith('Edition author lookup failed')).length;
+}
+
+/** Holds a stub's answer for `ms` of fake-clock time, so lookups answer in a set order. */
+function pauseMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Settles `call` with the fake clock run to completion, so no ordering waits on real time. */
+async function onFakeClock<T>(call: Promise<T>): Promise<T> {
+  const outcome = call.then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
+  await vi.runAllTimersAsync();
+  const settled = await outcome;
+  if (!settled.ok) throw settled.error;
+  return settled.value;
+}
+
 describe('get_edition author enrichment — degrade and skip', () => {
   it('degrades only the edition whose work lookup failed and keeps the batch', async () => {
     const { identifiers, bibkeys } = enrichmentBatch(2);
@@ -951,6 +993,301 @@ describe('get_edition author enrichment — degrade and skip', () => {
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).not.toHaveProperty('notice');
   });
+
+  describe('one lookup per distinct work and author in a batch', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it('looks up a work four editions share, and the author it credits, once each', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks(Array(4).fill('/works/OL45804W'));
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (url.includes('/works/OL45804W.json')) {
+          // Answered late, so every edition asks for the work before any answer exists.
+          await pauseMs(20);
+          return workRecord(url, ['/authors/OL34184A']);
+        }
+        if (url.includes('/authors/OL34184A.json')) return authorRecord(url, 'Roald Dahl');
+        throw new Error(`unrouted ${url}`);
+      });
+
+      const { editions, unresolved, authorGaps } = await onFakeClock(
+        getOpenLibraryService().getEditionsByIdentifiers(identifiers, 'olid', createMockContext()),
+      );
+
+      expect(requestsTo('/api/books')).toBe(1);
+      expect(requestsTo('/works/')).toBe(1);
+      expect(requestsTo('/authors/')).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(unresolved).toEqual([]);
+      expect(authorGaps).toEqual({ failed: [], skipped: [] });
+      expect(editions.map((e) => e.edition_id)).toEqual(identifiers);
+      for (const edition of editions) {
+        expect(edition.authors).toEqual([
+          { name: 'Roald Dahl', author_id: 'OL34184A', source: 'work' },
+        ]);
+      }
+    });
+
+    it('keys a lookup by the normalized OLID, so spellings of one work or author share it', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks([
+        '/works/OL2000W',
+        '/works/ol2000w',
+        '/works/OL2001W',
+      ]);
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        // Both works credit one author, the second spelling its key in lower case.
+        if (url.includes('/works/OL2000W.json')) return workRecord(url, ['/authors/OL9A']);
+        if (url.includes('/works/OL2001W.json')) return workRecord(url, ['/authors/ol9a']);
+        if (url.includes('/authors/OL9A.json')) return authorRecord(url, 'Nine');
+        throw new Error(`unrouted ${url}`);
+      });
+
+      const { editions, authorGaps } = await getOpenLibraryService().getEditionsByIdentifiers(
+        identifiers,
+        'olid',
+        createMockContext(),
+      );
+
+      expect(requestsTo('/works/OL2000W.json')).toBe(1);
+      expect(requestsTo('/works/OL2001W.json')).toBe(1);
+      expect(requestsTo('/authors/')).toBe(1);
+      expect(authorGaps).toEqual({ failed: [], skipped: [] });
+      for (const edition of editions) {
+        expect(edition.authors).toEqual([{ name: 'Nine', author_id: 'OL9A', source: 'work' }]);
+      }
+    });
+
+    it('shares a merged work and a merged author across the whole redirect chain', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks(Array(3).fill('/works/OL2714496W'));
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (url.includes('/works/OL2714496W.json')) {
+          await pauseMs(20);
+          return json({
+            key: '/works/OL2714496W',
+            type: { key: '/type/redirect' },
+            location: '/works/OL2714491W',
+          });
+        }
+        if (url.includes('/works/OL2714491W.json')) {
+          return workRecord(url, ['/authors/OL2162284A', '/authors/OL2162284A']);
+        }
+        if (url.includes('/authors/OL2162284A.json')) {
+          await pauseMs(20);
+          return json({
+            key: '/authors/OL2162284A',
+            type: { key: '/type/redirect' },
+            location: '/authors/OL19981A',
+          });
+        }
+        if (url.includes('/authors/OL19981A.json')) return authorRecord(url, 'Stephen King');
+        throw new Error(`unrouted ${url}`);
+      });
+
+      const { editions, authorGaps } = await onFakeClock(
+        getOpenLibraryService().getEditionsByIdentifiers(identifiers, 'olid', createMockContext()),
+      );
+
+      // bibkeys, work stub, canonical work, author stub, canonical author.
+      expect(fetchSpy).toHaveBeenCalledTimes(5);
+      expect(authorGaps).toEqual({ failed: [], skipped: [] });
+      // A work crediting the author twice keeps both credits.
+      for (const edition of editions) {
+        expect(edition.authors).toEqual([
+          { name: 'Stephen King', author_id: 'OL19981A', source: 'work' },
+          { name: 'Stephen King', author_id: 'OL19981A', source: 'work' },
+        ]);
+      }
+    });
+
+    it('counts and logs a failed shared work lookup once, degrades every edition of that work, and skips lookups not yet started', async () => {
+      const sharing = 3;
+      const others = EDITION_ENRICHMENT_CONCURRENCY + 1;
+      const { identifiers, bibkeys } = editionsOfWorks([
+        ...Array(sharing).fill('/works/OL1W'),
+        ...Array.from({ length: others }, (_, i) => `/works/OL${2000 + i}W`),
+      ]);
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (url.includes('/works/OL1W.json')) return haproxy(503);
+        const index = workIndex(url);
+        if (index !== undefined) {
+          // The other admitted work lookups answer after the failure has landed.
+          await pauseMs(20);
+          return workRecord(url, [`/authors/OL${5000 + index}A`]);
+        }
+        throw new Error(`unrouted ${url}`);
+      });
+      const ctx = createMockContext();
+      const failureWarnings = watchFailureWarnings(ctx);
+
+      const { editions, authorGaps } = await onFakeClock(
+        getOpenLibraryService().getEditionsByIdentifiers(identifiers, 'olid', ctx),
+      );
+
+      // The shared lookup took one gate slot, so the gate admitted every other slot's work.
+      expect(requestsTo('/works/OL1W.json')).toBe(1);
+      expect(requestsTo('/works/')).toBe(EDITION_ENRICHMENT_CONCURRENCY);
+      expect(requestsTo('/authors/')).toBe(0);
+      expect(failureWarnings()).toBe(1);
+      expect(authorGaps.failed).toEqual(identifiers.slice(0, sharing));
+      expect(authorGaps.skipped).toEqual(identifiers.slice(sharing));
+      for (const edition of editions.slice(0, sharing)) expect(edition.authors).toEqual([]);
+      // The admitted works keep their credits, named by ID; the two queued behind them have none.
+      for (let i = 0; i < EDITION_ENRICHMENT_CONCURRENCY - 1; i++) {
+        expect(editions[sharing + i]?.authors).toEqual([
+          { name: `OL${5000 + i}A`, author_id: `OL${5000 + i}A`, source: 'work' },
+        ]);
+      }
+      expect(editions.at(-1)?.authors).toEqual([]);
+    });
+
+    it('degrades every edition crediting a failed shared author, each keeping its own credits', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks(['/works/OL2000W', '/works/OL2001W']);
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (url.includes('/works/OL2000W.json')) return workRecord(url, ['/authors/OL9A']);
+        if (url.includes('/works/OL2001W.json')) {
+          return workRecord(url, ['/authors/OL8A', '/authors/OL9A']);
+        }
+        if (url.includes('/authors/OL8A.json')) return authorRecord(url, 'Eight');
+        if (url.includes('/authors/OL9A.json')) {
+          // Fails only once both works have asked for it.
+          await pauseMs(20);
+          return haproxy(503);
+        }
+        throw new Error(`unrouted ${url}`);
+      });
+      const ctx = createMockContext();
+      const failureWarnings = watchFailureWarnings(ctx);
+
+      const { editions, authorGaps } = await onFakeClock(
+        getOpenLibraryService().getEditionsByIdentifiers(identifiers, 'olid', ctx),
+      );
+
+      expect(requestsTo('/authors/OL9A.json')).toBe(1);
+      expect(failureWarnings()).toBe(1);
+      expect(authorGaps).toEqual({ failed: identifiers, skipped: [] });
+      expect(editions[0]?.authors).toEqual([{ name: 'OL9A', author_id: 'OL9A', source: 'work' }]);
+      expect(editions[1]?.authors).toEqual([
+        { name: 'Eight', author_id: 'OL8A', source: 'work' },
+        { name: 'OL9A', author_id: 'OL9A', source: 'work' },
+      ]);
+    });
+
+    it('lists every edition of a work whose shared lookup was skipped', async () => {
+      const ahead = EDITION_ENRICHMENT_CONCURRENCY;
+      const { identifiers, bibkeys } = editionsOfWorks([
+        ...Array.from({ length: ahead }, (_, i) => `/works/OL${2000 + i}W`),
+        ...Array(3).fill('/works/OL1W'),
+      ]);
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (url.includes('/works/OL2000W.json')) return haproxy(503);
+        if (workIndex(url) !== undefined) {
+          await pauseMs(20);
+          return workRecord(url, []);
+        }
+        throw new Error(`unrouted ${url}`);
+      });
+
+      const { editions, authorGaps } = await onFakeClock(
+        getOpenLibraryService().getEditionsByIdentifiers(identifiers, 'olid', createMockContext()),
+      );
+
+      expect(requestsTo('/works/OL1W.json')).toBe(0);
+      expect(authorGaps.failed).toEqual([identifiers[0]]);
+      expect(authorGaps.skipped).toEqual(identifiers.slice(ahead));
+      for (const edition of editions.slice(ahead)) expect(edition.authors).toEqual([]);
+    });
+
+    it('rejects with the cancellation when the caller aborts during a shared work lookup', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks(Array(3).fill('/works/OL2000W'));
+      const controller = new AbortController();
+      serve((url, init) => {
+        if (url.includes('/api/books')) return Promise.resolve(json(bibkeys));
+        queueMicrotask(() => controller.abort());
+        return hang(init);
+      });
+
+      const error = await getOpenLibraryService()
+        .getEditionsByIdentifiers(
+          identifiers,
+          'olid',
+          createMockContext({ signal: controller.signal }),
+        )
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(McpError);
+      expect(error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      expect(requestsTo('/works/')).toBe(1);
+    });
+
+    it('rejects with the cancellation when the caller aborts during a shared author lookup', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks(['/works/OL2000W', '/works/OL2001W']);
+      const controller = new AbortController();
+      serve(async (url, init) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (workIndex(url) !== undefined) return workRecord(url, ['/authors/OL9A']);
+        // The author both works credit is in flight when the caller goes away.
+        setTimeout(() => controller.abort(), 20);
+        return hang(init);
+      });
+
+      const error = await onFakeClock(
+        getOpenLibraryService().getEditionsByIdentifiers(
+          identifiers,
+          'olid',
+          createMockContext({ signal: controller.signal }),
+        ),
+      ).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(McpError);
+      expect(error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      expect(requestsTo('/authors/')).toBe(1);
+    });
+
+    // The batch share ends with its call: a failed lookup is sent again by the next call, and
+    // the success that follows is then served by the response cache, never by the share.
+    it('shares no lookup across calls: a failure is fetched again, its success then cached', async () => {
+      const { identifiers, bibkeys } = editionsOfWorks(Array(2).fill('/works/OL2000W'));
+      let workRequests = 0;
+      serve(async (url) => {
+        if (url.includes('/api/books')) return json(bibkeys);
+        if (url.includes('/works/OL2000W.json')) {
+          return ++workRequests === 1 ? haproxy(503) : workRecord(url, ['/authors/OL9A']);
+        }
+        if (url.includes('/authors/OL9A.json')) return authorRecord(url, 'Nine');
+        throw new Error(`unrouted ${url}`);
+      });
+      const service = getOpenLibraryService();
+
+      const failed = await service.getEditionsByIdentifiers(
+        identifiers,
+        'olid',
+        createMockContext(),
+      );
+      expect(requestsTo('/works/')).toBe(1);
+      expect(failed.authorGaps.failed).toEqual(identifiers);
+
+      for (const _call of [1, 2]) {
+        const { editions, authorGaps } = await service.getEditionsByIdentifiers(
+          identifiers,
+          'olid',
+          createMockContext(),
+        );
+        expect(requestsTo('/works/')).toBe(2);
+        expect(requestsTo('/authors/')).toBe(1);
+        expect(authorGaps).toEqual({ failed: [], skipped: [] });
+        for (const edition of editions) {
+          expect(edition.authors).toEqual([{ name: 'Nine', author_id: 'OL9A', source: 'work' }]);
+        }
+      }
+    });
+  });
 });
 
 /**
@@ -1100,6 +1437,42 @@ describe('merged author resolution — one deadline per call', () => {
 });
 
 /**
+ * The body is read as bytes and decoded as UTF-8, exactly as `Response.text()`
+ * decodes it: a leading byte-order mark is dropped and a character split across
+ * stream chunks is reassembled.
+ */
+describe('response body decoding', () => {
+  const title = 'Kopfschmerz — 頭痛 — Ünïcödé 📚';
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ key: '/works/OL1W', type: { key: '/type/work' }, title }),
+  );
+
+  it.each<[string, () => Response]>([
+    ['one chunk', () => new Response(bytes)],
+    ['a leading byte-order mark', () => new Response(new Uint8Array([0xef, 0xbb, 0xbf, ...bytes]))],
+    [
+      'a multibyte character split across chunks',
+      () => {
+        const split = bytes.indexOf(0xe9) + 1; // inside the 3-byte encoding of 頭
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes.slice(0, split));
+              controller.enqueue(bytes.slice(split));
+              controller.close();
+            },
+          }),
+        );
+      },
+    ],
+  ])('decodes %s as UTF-8', async (_label, response) => {
+    serve(() => Promise.resolve(response()));
+    const work = await getOpenLibraryService().getWork('OL1W', createMockContext());
+    expect(work?.title).toBe(title);
+  });
+});
+
+/**
  * A request that would start after the call's budget is spent is never sent:
  * the call ends with the same deadline outcome a ladder running out produces.
  * The clock jump stands in for an earlier leg of the call using up the budget.
@@ -1146,4 +1519,486 @@ describe('an exhausted call budget sends no further request', () => {
       expect(requestsTo(recordPath)).toBe(0);
     },
   );
+});
+
+// ─── Response cache ─────────────────────────────────────────────────────────────
+
+/** A full-text hit as the Elasticsearch envelope carries it. */
+const INSIDE_HIT = {
+  _score: 30.28,
+  fields: { identifier: ['dune0000herb'], meta_title: ['Dune'], meta_creator: ['Herbert, Frank'] },
+  highlight: { text: ['{{{the spice must flow}}}'] },
+};
+
+/** A full-text body; complete unless the overrides say otherwise. */
+function insideBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    timed_out: false,
+    _shards: { total: 132, successful: 132, skipped: 0, failed: 0 },
+    hits: { total: 1, hits: [INSIDE_HIT] },
+    ...overrides,
+  };
+}
+
+/** Mutates every array and object reachable from `value`, as a careless caller might. */
+function scribble(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) scribble(item);
+    value.push('scribbled');
+  } else if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) scribble(item);
+    (value as Record<string, unknown>).scribbled = true;
+  }
+}
+
+/**
+ * Each call site that stores its answers, with a complete answer for every
+ * route it requests and how many requests one uncached call sends.
+ */
+const CACHED_CALLS: Array<
+  [
+    label: string,
+    site: CacheSite,
+    requests: number,
+    route: (url: string) => unknown,
+    run: () => Promise<unknown>,
+  ]
+> = [
+  [
+    'getWork, through a merge stub',
+    'record',
+    2,
+    (url) =>
+      url.includes('/works/OL1W.json')
+        ? { key: '/works/OL1W', type: { key: '/type/redirect' }, location: '/works/OL2W' }
+        : {
+            key: '/works/OL2W',
+            type: { key: '/type/work' },
+            title: 'Dune',
+            subjects: ['Fiction'],
+            authors: [{ author: { key: '/authors/OL9A' } }],
+          },
+    () => getOpenLibraryService().getWork('OL1W', createMockContext()),
+  ],
+  [
+    'getEditions',
+    'editions_page',
+    1,
+    () => ({
+      size: 1,
+      entries: [
+        {
+          key: '/books/OL1M',
+          title: 'Dune',
+          publishers: ['Ace'],
+          languages: [{ key: '/languages/eng' }],
+          works: [{ key: '/works/OL1W' }],
+        },
+      ],
+    }),
+    () => getOpenLibraryService().getEditions('OL1W', 10, 0, createMockContext()),
+  ],
+  [
+    'getAuthorWorks',
+    'author_works_page',
+    1,
+    () => ({ size: 1, entries: [{ key: '/works/OL1W', title: 'Dune', covers: [1] }] }),
+    () => getOpenLibraryService().getAuthorWorks('OL9A', 10, 0, createMockContext()),
+  ],
+  [
+    'getEditionsByIdentifiers',
+    'bibkeys',
+    1,
+    () =>
+      Object.fromEntries(
+        ['OL1M', 'OL2M'].map((id) => [
+          `OLID:${id}`,
+          {
+            details: {
+              key: `/books/${id}`,
+              title: 'Dune',
+              publishers: ['Ace'],
+              authors: [{ key: '/authors/OL9A', name: 'Frank Herbert' }],
+            },
+          },
+        ]),
+      ),
+    () =>
+      getOpenLibraryService().getEditionsByIdentifiers(
+        ['OL1M', 'OL2M'],
+        'olid',
+        createMockContext(),
+      ),
+  ],
+  [
+    'searchBooks',
+    'book_search',
+    1,
+    () => ({
+      numFound: 1,
+      start: 0,
+      docs: [
+        { key: '/works/OL1W', title: 'Dune', author_name: ['Frank Herbert'], ia: ['dune0000herb'] },
+      ],
+    }),
+    () =>
+      getOpenLibraryService().searchBooks(
+        { query: 'dune', limit: 10, offset: 0 },
+        createMockContext(),
+      ),
+  ],
+  [
+    'searchAuthors',
+    'author_search',
+    1,
+    () => ({
+      numFound: 1,
+      docs: [{ key: '/authors/OL9A', name: 'Frank Herbert', top_subjects: ['Fiction'] }],
+    }),
+    () => getOpenLibraryService().searchAuthors('herbert', 10, 0, createMockContext()),
+  ],
+  [
+    'getSubject',
+    'subject',
+    1,
+    () => ({
+      name: 'fantasy',
+      work_count: 1,
+      works: [{ key: '/works/OL1W', title: 'Dune', authors: [{ name: 'Frank Herbert' }] }],
+    }),
+    () => getOpenLibraryService().getSubject('fantasy', 10, 0, createMockContext()),
+  ],
+  [
+    'searchInside',
+    'full_text',
+    1,
+    () => insideBody(),
+    () => getOpenLibraryService().searchInside('"the spice must flow"', 10, 0, createMockContext()),
+  ],
+];
+
+describe('response cache — a complete answer is reused within its TTL', () => {
+  it.each(CACHED_CALLS)(
+    '%s: a repeat sends nothing and returns fresh equal output; a repeat at the TTL asks again',
+    async (_label, site, requests, route, run) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const storedAt = Date.now();
+      serve((url) => Promise.resolve(json(route(url))));
+
+      const first = await run();
+      expect(fetchSpy).toHaveBeenCalledTimes(requests);
+      const expected = structuredClone(first);
+      // A caller mutating its result must not reach the next caller's.
+      scribble(first);
+
+      await expect(run()).resolves.toEqual(expected);
+      vi.setSystemTime(storedAt + CACHE_TTL_MS[site] - 1);
+      await expect(run()).resolves.toEqual(expected);
+      expect(fetchSpy).toHaveBeenCalledTimes(requests);
+
+      vi.setSystemTime(storedAt + CACHE_TTL_MS[site]);
+      await expect(run()).resolves.toEqual(expected);
+      expect(fetchSpy).toHaveBeenCalledTimes(2 * requests);
+    },
+  );
+
+  it('rejects a hit for a caller that has already cancelled, never serving it', async () => {
+    serve((url) => Promise.resolve(json(CACHED_CALLS[0]![3](url))));
+    await getOpenLibraryService().getWork('OL1W', createMockContext());
+    const controller = new AbortController();
+    controller.abort();
+
+    const error = await getOpenLibraryService()
+      .getWork('OL1W', createMockContext({ signal: controller.signal }))
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpError);
+    expect(error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('response cache — the availability lookup is always live', () => {
+  it('serves a repeated include_availability page from the cache and reads availability again', async () => {
+    const statuses = ['borrow_available', 'borrow_unavailable'];
+    let lookups = 0;
+    serve((url) => {
+      if (new URL(url).searchParams.get('fields') === 'key,ia,availability') {
+        const status = statuses[lookups++];
+        return Promise.resolve(json({ docs: [{ key: '/works/OL1W', availability: { status } }] }));
+      }
+      return Promise.resolve(
+        json({
+          numFound: 1,
+          start: 0,
+          docs: [{ key: '/works/OL1W', title: 'Dune', ia: ['dune0000herb'] }],
+        }),
+      );
+    });
+    const search = () =>
+      getOpenLibraryService().searchBooks(
+        { query: 'dune', limit: 10, offset: 0, include_availability: true },
+        createMockContext(),
+      );
+
+    const first = await search();
+    const second = await search();
+
+    expect(requestsTo('fields=key%2Ctitle')).toBe(1);
+    expect(lookups).toBe(2);
+    expect(first.works[0]?.availability).toEqual({ status: 'borrow_available' });
+    expect(second.works[0]?.availability).toEqual({ status: 'borrow_unavailable' });
+  });
+});
+
+describe('response cache — failures, empty pages, and partial answers are asked again', () => {
+  const insideCall = () =>
+    getOpenLibraryService().searchInside('"the spice must flow"', 10, 0, createMockContext());
+  const workCall = () => getOpenLibraryService().getWork('OL1W', createMockContext());
+
+  it.each<[string, () => Response, () => Promise<unknown>]>([
+    ['an HTTP 404 record', () => new Response('{}', { status: 404 }), workCall],
+    [
+      'a record answering error notfound',
+      () => json({ key: '/works/OL1W', error: 'notfound' }),
+      workCall,
+    ],
+    [
+      'an HTTP 503 search page',
+      () => haproxy(503),
+      () =>
+        getOpenLibraryService().searchBooks(
+          { query: 'dune', limit: 10, offset: 0 },
+          createMockContext(),
+        ),
+    ],
+    [
+      'a 2xx HTML subject page',
+      () => new Response('<html><body>maintenance</body></html>', { status: 200 }),
+      () => getOpenLibraryService().getSubject('fantasy', 10, 0, createMockContext()),
+    ],
+    [
+      'an empty book search page',
+      () => json({ numFound: 0, start: 0, docs: [] }),
+      () =>
+        getOpenLibraryService().searchBooks(
+          { query: 'zzqq', limit: 10, offset: 0 },
+          createMockContext(),
+        ),
+    ],
+    [
+      'an empty author search page',
+      () => json({ numFound: 0, docs: [] }),
+      () => getOpenLibraryService().searchAuthors('zzqq', 10, 0, createMockContext()),
+    ],
+    [
+      'an empty subject page',
+      () => json({ name: 'zzqq', work_count: 0, works: [] }),
+      () => getOpenLibraryService().getSubject('zzqq', 10, 0, createMockContext()),
+    ],
+    [
+      'an empty editions page',
+      () => json({ size: 0, entries: [] }),
+      () => getOpenLibraryService().getEditions('OL1W', 10, 0, createMockContext()),
+    ],
+    [
+      'an empty author works page',
+      () => json({ size: 0, entries: [] }),
+      () => getOpenLibraryService().getAuthorWorks('OL9A', 10, 0, createMockContext()),
+    ],
+    [
+      'an empty full-text page',
+      () => json(insideBody({ hits: { total: 0, hits: [] } })),
+      insideCall,
+    ],
+    ['a full-text page that timed out', () => json(insideBody({ timed_out: true })), insideCall],
+    [
+      'a full-text page with a failed shard',
+      () => json(insideBody({ _shards: { total: 132, successful: 131, skipped: 0, failed: 1 } })),
+      insideCall,
+    ],
+    [
+      'a full-text page reporting no shard counts',
+      () => json({ hits: { total: 1, hits: [INSIDE_HIT] } }),
+      insideCall,
+    ],
+    [
+      'a partly resolved bibkeys map',
+      () => json({ 'OLID:OL1M': { details: { key: '/books/OL1M', title: 'Dune', authors: [] } } }),
+      () =>
+        getOpenLibraryService().getEditionsByIdentifiers(
+          ['OL1M', 'OL2M'],
+          'olid',
+          createMockContext(),
+        ),
+    ],
+    [
+      'an empty bibkeys map',
+      () => json({}),
+      () => getOpenLibraryService().getEditionsByIdentifiers(['OL1M'], 'olid', createMockContext()),
+    ],
+  ])('fetches %s again on the next call', async (_label, response, run) => {
+    serve(() => Promise.resolve(response()));
+    const settle = () =>
+      run().then(
+        () => undefined,
+        () => undefined,
+      );
+
+    await settle();
+    await settle();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches a 2xx body that is not JSON again on the next call', async () => {
+    vi.useFakeTimers();
+    serve(() => Promise.resolve(new Response('Internal Server Error', { status: 200 })));
+    const call = async () => {
+      const tracked = track(workCall);
+      await vi.advanceTimersByTimeAsync(RETRY_DEADLINE_MS);
+      await tracked.done;
+      expect(tracked.state.error).toMatchObject({ code: JsonRpcErrorCode.ServiceUnavailable });
+    };
+
+    await call();
+    const firstCallRequests = fetchSpy.mock.calls.length;
+    await call();
+
+    expect(fetchSpy.mock.calls.length).toBe(2 * firstCallRequests);
+  });
+});
+
+/**
+ * A merged record's list subresource 404s while the record itself answers, so a
+ * record cached while live would turn a merge made since into `not_found`. The
+ * record resolution after an empty page therefore reads nothing from the cache
+ * — and stores what it finds.
+ */
+describe('response cache — record resolution after an empty list page', () => {
+  type MergeRow = [
+    label: string,
+    kind: 'works' | 'authors',
+    list: string,
+    readRecord: () => Promise<unknown>,
+    readList: () => Promise<unknown>,
+    expectedList: object,
+    expectedRecord: object,
+  ];
+
+  it.each<MergeRow>([
+    [
+      'getEditions',
+      'works',
+      'editions',
+      () => getOpenLibraryService().getWork('OL1W', createMockContext()),
+      () => getOpenLibraryService().getEditions('OL1W', 10, 0, createMockContext()),
+      { work_id: 'OL2W', total: 1 },
+      { work_id: 'OL2W', title: 'Canonical' },
+    ],
+    [
+      'getAuthorWorks',
+      'authors',
+      'works',
+      () => getOpenLibraryService().getAuthor('OL1A', createMockContext()),
+      () => getOpenLibraryService().getAuthorWorks('OL1A', 10, 0, createMockContext()),
+      { author_id: 'OL2A', total: 1 },
+      { author_id: 'OL2A', name: 'Canonical' },
+    ],
+  ])(
+    '%s follows a merge made after the record was cached',
+    async (_label, kind, list, readRecord, readList, expectedList, expectedRecord) => {
+      const suffix = kind === 'works' ? 'W' : 'A';
+      const recordType = kind === 'works' ? '/type/work' : '/type/author';
+      let merged = false;
+      serve((url) => {
+        const path = new URL(url).pathname;
+        if (path === `/${kind}/OL1${suffix}.json`) {
+          return Promise.resolve(
+            json(
+              merged
+                ? {
+                    key: `/${kind}/OL1${suffix}`,
+                    type: { key: '/type/redirect' },
+                    location: `/${kind}/OL2${suffix}`,
+                  }
+                : {
+                    key: `/${kind}/OL1${suffix}`,
+                    type: { key: recordType },
+                    name: 'Live',
+                    title: 'Live',
+                  },
+            ),
+          );
+        }
+        if (path === `/${kind}/OL2${suffix}.json`) {
+          return Promise.resolve(
+            json({
+              key: `/${kind}/OL2${suffix}`,
+              type: { key: recordType },
+              name: 'Canonical',
+              title: 'Canonical',
+            }),
+          );
+        }
+        if (path === `/${kind}/OL2${suffix}/${list}.json`) {
+          return Promise.resolve(
+            json({ size: 1, entries: [{ key: '/books/OL1M', title: 'Dune' }] }),
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 404 }));
+      });
+
+      await readRecord();
+      merged = true;
+
+      await expect(readList()).resolves.toMatchObject(expectedList);
+      expect(requestsTo(`/${kind}/OL1${suffix}.json`)).toBe(2);
+      // The refreshed stub and its target were stored: the record now resolves without a request.
+      const requestsBefore = fetchSpy.mock.calls.length;
+      await expect(readRecord()).resolves.toMatchObject(expectedRecord);
+      expect(fetchSpy.mock.calls.length).toBe(requestsBefore);
+    },
+  );
+});
+
+/**
+ * The full-text index is Elasticsearch: a search that hits its time limit or
+ * loses shards still answers HTTP 200 with the hits it gathered.
+ */
+describe('searchInside — a partial full-text answer', () => {
+  const search = () =>
+    getOpenLibraryService().searchInside('"the spice must flow"', 10, 0, createMockContext());
+
+  it.each<[string, Record<string, unknown>, unknown]>([
+    [
+      'a timed-out search',
+      { timed_out: true },
+      { timedOut: true, shardsFailed: 0, shardsTotal: 132 },
+    ],
+    [
+      'failed shards',
+      { _shards: { total: 132, successful: 129, skipped: 0, failed: 3 } },
+      { timedOut: false, shardsFailed: 3, shardsTotal: 132 },
+    ],
+    [
+      'both, with no shard total reported',
+      { timed_out: true, _shards: { failed: 2 } },
+      { timedOut: true, shardsFailed: 2 },
+    ],
+  ])('returns the hits it got and reports %s', async (_label, overrides, partial) => {
+    serve(() => Promise.resolve(json(insideBody(overrides))));
+    const result = await search();
+    expect(result.matches).toHaveLength(1);
+    expect(result.total).toBe(1);
+    expect(result).toHaveProperty('partial', partial);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a complete answer', {}],
+    ['an answer reporting no timing or shard counts', { timed_out: undefined, _shards: undefined }],
+  ])('reports no shortfall for %s', async (_label, overrides) => {
+    serve(() => Promise.resolve(json(insideBody(overrides))));
+    expect(await search()).not.toHaveProperty('partial');
+  });
 });

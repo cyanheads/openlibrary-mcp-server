@@ -656,3 +656,124 @@ describe('openlibrarySearchInside — a 200 without a result set', () => {
     });
   });
 });
+
+/**
+ * The full-text index answers HTTP 200 with the hits it gathered when its search
+ * times out or shards fail, so the page carries what it got plus a notice — never
+ * an error, and never the claim that no book contains the passage.
+ */
+describe('openlibrarySearchInside — a partial full-text answer', () => {
+  /** A full-text body with the Elasticsearch envelope fields set by `envelope`. */
+  function envelopeResponse(envelope: Record<string, unknown>, total = 1): Response {
+    return new Response(
+      JSON.stringify({
+        ...envelope,
+        hits: {
+          total,
+          hits: Array.from({ length: total }, (_, i) => ({
+            _score: 2.5,
+            fields: { identifier: [`item${i}`] },
+            highlight: { text: ['the {{{spice}}} must flow'] },
+          })),
+        },
+      }),
+      { status: 200 },
+    );
+  }
+
+  beforeEach(() => {
+    initOpenLibraryService();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unmocked fetch'));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      'failed shards',
+      { timed_out: false, _shards: { total: 132, successful: 129, skipped: 0, failed: 3 } },
+      "Open Library's full-text index answered only in part (3 of 132 index shards did not respond), so the matches and the total may be short — retrying the same query may return more.",
+    ],
+    [
+      'a timed-out search',
+      { timed_out: true, _shards: { total: 132, successful: 132, skipped: 0, failed: 0 } },
+      "Open Library's full-text index answered only in part (the search reached its time limit), so the matches and the total may be short — retrying the same query may return more.",
+    ],
+    [
+      'both, with no shard total reported',
+      { timed_out: true, _shards: { failed: 2 } },
+      "Open Library's full-text index answered only in part (2 index shards did not respond and the search reached its time limit), so the matches and the total may be short — retrying the same query may return more.",
+    ],
+  ])(
+    'returns the matches it got with a notice for %s, on both surfaces',
+    async (_label, envelope, notice) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(envelopeResponse(envelope));
+
+      const result = await runToolContract(openlibrarySearchInside, { query: 'spice' });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        total: 1,
+        matches: [{ ia_identifier: 'item0', snippets: ['the spice must flow'] }],
+        notice,
+      });
+      const text = textOf(result);
+      expect(text).toContain(notice);
+      expect(text).toContain('item0');
+    },
+  );
+
+  it('never claims no book contains the passage when the answer was partial and empty', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      envelopeResponse(
+        { timed_out: false, _shards: { total: 132, successful: 131, failed: 1 } },
+        0,
+      ),
+    );
+
+    const result = await runToolContract(openlibrarySearchInside, {
+      query: '"the spice must flow"',
+    });
+
+    expect(result.structuredContent).toMatchObject({ total: 0, matches: [] });
+    expect((result.structuredContent as { notice: string }).notice).toBe(
+      "Open Library's full-text index answered only in part (1 of 132 index shards did not respond), so the matches and the total may be short — retrying the same query may return more.",
+    );
+    expect(textOf(result)).not.toContain('No scanned book contains');
+  });
+
+  // A partial total is a lower bound, so an empty page past it cannot name the last offset.
+  it('never names a last offset when a partial answer comes back empty past its total', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          timed_out: true,
+          _shards: { total: 132, failed: 0 },
+          hits: { total: 3, hits: [] },
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const result = await runToolContract(openlibrarySearchInside, { query: 'spice', offset: 5 });
+
+    expect(result.structuredContent).toMatchObject({ total: 3, offset: 5, matches: [] });
+    expect((result.structuredContent as { notice: string }).notice).toBe(
+      "Open Library's full-text index answered only in part (the search reached its time limit), so the matches and the total may be short — retrying the same query may return more.",
+    );
+    expect(textOf(result)).not.toContain('past the end');
+  });
+
+  it('adds no notice to a complete answer', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      envelopeResponse({
+        timed_out: false,
+        _shards: { total: 132, successful: 132, skipped: 0, failed: 0 },
+      }),
+    );
+
+    const result = await runToolContract(openlibrarySearchInside, { query: 'spice' });
+
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(textOf(result)).not.toContain('answered only in part');
+  });
+});

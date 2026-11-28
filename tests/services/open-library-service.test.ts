@@ -4062,7 +4062,7 @@ describe('OpenLibraryService — edition batch enrichment concurrency', () => {
    * issued.
    */
   function trackingFetchRoutes(routes: Record<string, unknown>) {
-    const tracker = { inFlight: 0, peak: 0 };
+    const tracker = { inFlight: 0, peak: 0, paths: [] as string[] };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: unknown) => {
       tracker.inFlight++;
@@ -4070,6 +4070,7 @@ describe('OpenLibraryService — edition batch enrichment concurrency', () => {
       try {
         await new Promise((resolve) => setTimeout(resolve, 1));
         const url = requestUrl(input);
+        tracker.paths.push(new URL(url).pathname);
         for (const [fragment, body] of Object.entries(routes)) {
           if (url.includes(fragment)) {
             return new Response(JSON.stringify(body), { status: 200 });
@@ -4126,6 +4127,83 @@ describe('OpenLibraryService — edition batch enrichment concurrency', () => {
       expect(edition.authors.every((a) => a.source === 'work')).toBe(true);
       expect(edition.authors.map((a) => a.name)).toEqual(
         edition.authors.map((a) => `Author ${a.author_id}`),
+      );
+    }
+  });
+
+  /**
+   * The same batch over three works with overlapping credits: work `w` credits
+   * authors `w`, `w+1`, and `w+2` of a pool of four, so the batch names three
+   * distinct works and four distinct authors.
+   */
+  const SHARED_WORKS = 3;
+  const AUTHOR_POOL = 4;
+
+  function sharedBatchFixture() {
+    const identifiers: string[] = [];
+    const bibkeys: Record<string, unknown> = {};
+    const routes: Record<string, unknown> = {};
+    const creditsByWork = new Map<string, string[]>();
+
+    for (let w = 0; w < SHARED_WORKS; w++) {
+      const workId = `OL${2000 + w}W`;
+      const authorIds = Array.from(
+        { length: AUTHORS_PER_WORK },
+        (_, a) => `OL${3000 + ((w + a) % AUTHOR_POOL)}A`,
+      );
+      creditsByWork.set(workId, authorIds);
+      routes[`/works/${workId}.json`] = {
+        key: `/works/${workId}`,
+        type: { key: '/type/work' },
+        authors: authorIds.map((id) => ({ author: { key: `/authors/${id}` } })),
+      };
+    }
+    for (let a = 0; a < AUTHOR_POOL; a++) {
+      const id = `OL${3000 + a}A`;
+      routes[`/authors/${id}.json`] = {
+        key: `/authors/${id}`,
+        type: { key: '/type/author' },
+        name: `Author ${id}`,
+      };
+    }
+    for (let i = 0; i < EDITION_COUNT; i++) {
+      const editionId = `OL${1000 + i}M`;
+      identifiers.push(editionId);
+      bibkeys[`OLID:${editionId}`] = {
+        details: {
+          key: `/books/${editionId}`,
+          title: `Title ${i}`,
+          works: [{ key: `/works/OL${2000 + (i % SHARED_WORKS)}W` }],
+        },
+      };
+    }
+
+    return { identifiers, creditsByWork, routes: { '/api/books': bibkeys, ...routes } };
+  }
+
+  it('looks up each distinct work and author once when editions share them', async () => {
+    const { identifiers, creditsByWork, routes } = sharedBatchFixture();
+    const tracker = trackingFetchRoutes(routes);
+
+    const { editions, authorGaps } = await getOpenLibraryService().getEditionsByIdentifiers(
+      identifiers,
+      'olid',
+      createMockContext(),
+    );
+
+    // One bibkeys request, then 3 works + 4 authors — not 30 + 90.
+    expect(tracker.paths.toSorted()).toEqual([
+      '/api/books.json',
+      ...Array.from({ length: AUTHOR_POOL }, (_, a) => `/authors/OL${3000 + a}A.json`),
+      ...Array.from({ length: SHARED_WORKS }, (_, w) => `/works/OL${2000 + w}W.json`),
+    ]);
+    expect(tracker.peak).toBeLessThanOrEqual(EDITION_ENRICHMENT_CONCURRENCY);
+    expect(authorGaps).toEqual({ failed: [], skipped: [] });
+    expect(editions.map((e) => e.edition_id)).toEqual(identifiers);
+    for (const edition of editions) {
+      const credits = creditsByWork.get(edition.work_id ?? '');
+      expect(edition.authors).toEqual(
+        credits?.map((id) => ({ name: `Author ${id}`, author_id: id, source: 'work' })),
       );
     }
   });

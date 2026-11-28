@@ -7,13 +7,26 @@
 import { type Context, z } from '@cyanheads/mcp-ts-core';
 import {
   McpError,
+  requestCancelled,
   serviceUnavailable,
   timeout,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
-import { defaultIsTransient, fetchWithTimeout, withRetry } from '@cyanheads/mcp-ts-core/utils';
+import {
+  defaultIsTransient,
+  fetchWithTimeout,
+  isRecord,
+  withRetry,
+} from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { normalizeLanguageCode } from './language-codes.js';
+import {
+  CACHE_TTL_MS,
+  type CachePolicy,
+  type CacheSite,
+  ResponseCache,
+  recordCacheLookup,
+} from './response-cache.js';
 import { bookSearchCriteria } from './search-criteria.js';
 import type {
   AuthorDetail,
@@ -27,6 +40,7 @@ import type {
   EditionIdType,
   EditionSummary,
   InsideMatch,
+  InsidePartialAnswer,
   ResolvedEdition,
   SearchWork,
   SubjectWork,
@@ -73,6 +87,9 @@ const HTML_BODY_ERROR_SOURCE = 'UpstreamHtmlBody';
 
 /** `data.errorSource` on the error {@link OpenLibraryService.fetch} raises for a 2xx body that is neither JSON nor HTML. */
 const NON_JSON_BODY_ERROR_SOURCE = 'UpstreamNonJsonBody';
+
+/** Decodes a response body exactly as `Response.text()` does: UTF-8, a leading byte-order mark dropped. */
+const UTF8 = new TextDecoder();
 
 /**
  * Gateway statuses Open Library's front end answers with when its backends are
@@ -151,11 +168,12 @@ function canonicalIsbn(identifier: string): string {
 /**
  * How many enrichment requests one identifier batch may have in flight against
  * openlibrary.org at once. `/api/books.json` resolves the whole batch in a
- * single request, but an edition carrying no inline authors still costs a work
- * lookup plus one lookup per author credit — at the 50-identifier cap that is
- * well over a hundred requests, and ungated they would all open at once. Open
- * Library is volunteer-run infrastructure, so the batch trickles them through
- * instead.
+ * single request, but editions carrying no inline authors still need their
+ * parent works' credits: one lookup per distinct parent work plus one per
+ * distinct author those works credit. A batch at the 50-identifier cap whose
+ * editions belong to different works can run well past a hundred requests, and
+ * ungated they would all open at once. Open Library is volunteer-run
+ * infrastructure, so the batch trickles them through instead.
  *
  * Six balances the two costs: it holds the sustained rate of a worst-case batch
  * near ten requests a second rather than dumping the whole fan-out in one tick,
@@ -201,7 +219,8 @@ type LookupOutcome<T> = { status: 'ok'; value: T } | { status: 'failed' | 'skipp
 /**
  * Per-batch state for a fan-out of secondary lookups (an edition batch's author
  * lookups, a search page's availability lookups): the concurrency gate, whether a
- * lookup has failed yet, and the batch's share of the call's time budget.
+ * lookup has failed yet, the batch's share of the call's time budget, and the
+ * outcome of each keyed lookup.
  *
  * The lookups are best-effort. A failed lookup degrades its own results instead
  * of failing the call, and once one has failed, every lookup not yet started is
@@ -211,6 +230,10 @@ type LookupOutcome<T> = { status: 'ok'; value: T } | { status: 'failed' | 'skipp
  * nothing left of `deadlineAt` is skipped too, so the whole call ends inside one
  * {@link RETRY_DEADLINE_MS}.
  *
+ * A keyed lookup ({@link BestEffortBatch.runShared}) runs once per key for the
+ * life of the batch, however many callers depend on it: it takes one gate slot,
+ * counts and logs as one failure, and is skipped once. Nothing outlives the batch.
+ *
  * A caller that cancels is never absorbed as a failure: its abort propagates.
  */
 class BestEffortBatch {
@@ -218,6 +241,7 @@ class BestEffortBatch {
   private readonly deadlineAt: number;
   private readonly ctx: Context;
   private readonly failureMessage: string;
+  private readonly shared = new Map<string, Promise<LookupOutcome<unknown>>>();
   private failed = false;
 
   constructor(options: {
@@ -251,6 +275,20 @@ class BestEffortBatch {
         return { status: 'failed' };
       }
     });
+  }
+
+  /**
+   * {@link run}, once per `key`: the first caller starts the lookup, and every
+   * caller naming `key` afterwards awaits that same outcome — `failed` and
+   * `skipped` included, and the caller's abort as the same rejection.
+   */
+  runShared<T>(key: string, lookup: (deadlineAt: number) => Promise<T>): Promise<LookupOutcome<T>> {
+    // A key names one record, so every caller of a key expects the same `T`.
+    const existing = this.shared.get(key) as Promise<LookupOutcome<T>> | undefined;
+    if (existing) return existing;
+    const outcome = this.run(lookup);
+    this.shared.set(key, outcome);
+    return outcome;
   }
 }
 
@@ -702,7 +740,7 @@ type MergeChain = {
   /**
    * The `/type/*` a record must carry to be returned. Open Library 301s a by-ID
    * URL naming another record kind — `/works/OL…M.json`, `/authors/OL…W.json` —
-   * to that record, and native fetch follows the 301, so a 200 under `/works/`
+   * to that record, and `fetchWithTimeout` follows the 301, so a 200 under `/works/`
    * or `/authors/` is not proof of a work or an author.
    */
   recordType: '/type/work' | '/type/author';
@@ -791,8 +829,66 @@ export function coverIdentifierExpectation(
       : 'an edition OLID ending in M (e.g., OL7353617M)';
 }
 
+// ─── Response cache answer checks ───────────────────────────────────────────────
+
+/** The cache policy of a call site whose answer is a list: stored only when the list is non-empty. */
+function listPolicy(site: CacheSite, field: string): CachePolicy {
+  return {
+    site,
+    isAnswer: (body) => {
+      if (!isRecord(body)) return false;
+      const list = body[field];
+      return Array.isArray(list) && list.length > 0;
+    },
+  };
+}
+
+/** A by-ID record or merge stub worth reusing: it names its `key` and carries no `error`. */
+function isRecordAnswer(body: unknown): boolean {
+  return isRecord(body) && isNonEmptyString(body.key) && !('error' in body);
+}
+
+/**
+ * How a full-text answer fell short, read from its Elasticsearch envelope, or
+ * `undefined` when the body shows no shortfall. A search that hits the index's
+ * time limit (`timed_out`) or loses shards (`_shards.failed`) still answers
+ * HTTP 200 with the hits it gathered.
+ */
+function insidePartialAnswer(body: unknown): InsidePartialAnswer | undefined {
+  if (!isRecord(body)) return;
+  const timedOut = body.timed_out === true;
+  const shards = isRecord(body._shards) ? body._shards : {};
+  const shardsFailed = typeof shards.failed === 'number' && shards.failed > 0 ? shards.failed : 0;
+  if (!timedOut && shardsFailed === 0) return;
+  return {
+    timedOut,
+    shardsFailed,
+    ...(typeof shards.total === 'number' && { shardsTotal: shards.total }),
+  };
+}
+
+/**
+ * A full-text page worth reusing: a result set with hits, from a search that
+ * reports it neither timed out nor lost a shard. A body that cannot show it
+ * answered completely is asked again.
+ */
+function isCompleteInsideAnswer(body: unknown): boolean {
+  if (!isRecord(body) || body.timed_out === true) return false;
+  const shards = body._shards;
+  const hits = body.hits;
+  return (
+    isRecord(shards) &&
+    shards.failed === 0 &&
+    isRecord(hits) &&
+    typeof hits.total === 'number' &&
+    Array.isArray(hits.hits) &&
+    hits.hits.length > 0
+  );
+}
+
 export class OpenLibraryService {
   private readonly userAgent: string;
+  private readonly responses = new ResponseCache();
 
   constructor(userAgent: string) {
     this.userAgent = userAgent;
@@ -808,14 +904,35 @@ export class OpenLibraryService {
    * deadline (`deadlineMs`, default {@link RETRY_DEADLINE_MS}), and the attempt's
    * signal carries both that deadline and the caller's cancellation into the
    * request. {@link isTransientFor} decides which failures earn another attempt.
+   *
+   * With `cache`, the URL as sent is looked up first. A hit sends nothing and is
+   * decoded and parsed afresh, so no two callers share an object — but a caller
+   * that has already cancelled is refused, never served. On a miss the body
+   * bytes are stored when `cache.isAnswer` accepts the parsed body; a failure
+   * never reaches that check.
    */
-  private fetch<T>(
+  private async fetch<T>(
     url: string,
     ctx: Context,
     endpointClass: EndpointClass,
-    options: { expectedStatuses?: number[]; deadlineMs?: number } = {},
+    options: {
+      expectedStatuses?: number[];
+      deadlineMs?: number;
+      cache?: CachePolicy | undefined;
+    } = {},
   ): Promise<T> {
-    return withRetry(
+    const { cache } = options;
+    if (cache) {
+      const cached = cache.refresh ? undefined : this.responses.get(url);
+      recordCacheLookup(cache.site, cached ? 'hit' : 'miss');
+      if (cached) {
+        if (ctx.signal.aborted) {
+          throw requestCancelled('The Open Library request was cancelled by the caller.');
+        }
+        return JSON.parse(UTF8.decode(cached)) as T;
+      }
+    }
+    return await withRetry(
       async ({ signal, remainingMs }) => {
         const timeoutMs = Math.min(ATTEMPT_TIMEOUT_MS[endpointClass], remainingMs);
         const response = await fetchWithTimeout(url, timeoutMs, ctx, {
@@ -823,16 +940,18 @@ export class OpenLibraryService {
           signal,
           ...(options.expectedStatuses ? { expectedStatuses: options.expectedStatuses } : {}),
         });
-        const text = await response.text();
+        const body = new Uint8Array(await response.arrayBuffer());
+        const text = UTF8.decode(body);
         if (/^\s*<(!DOCTYPE\s+html|html[\s>])/i.test(text)) {
           throw serviceUnavailable(
             'Open Library returned an HTML page instead of JSON — the service is degraded or under maintenance.',
             { errorSource: HTML_BODY_ERROR_SOURCE },
           );
         }
+        let parsed: T;
         // A raw SyntaxError would reach the caller classified as their ValidationError.
         try {
-          return JSON.parse(text) as T;
+          parsed = JSON.parse(text) as T;
         } catch (cause) {
           throw serviceUnavailable(
             'Open Library answered with a body that is not JSON.',
@@ -840,6 +959,8 @@ export class OpenLibraryService {
             { cause },
           );
         }
+        if (cache?.isAnswer(parsed)) this.responses.set(url, body, CACHE_TTL_MS[cache.site]);
+        return parsed;
       },
       {
         operation: 'OpenLibrary.fetch',
@@ -867,7 +988,12 @@ export class OpenLibraryService {
    * `retry_deadline_exceeded` timeout a ladder running out produces, since
    * `withRetry` would otherwise issue one attempt before its 0 ms timer fired.
    */
-  private async fetchOrNull<T>(url: string, ctx: Context, deadlineAt: number): Promise<T | null> {
+  private async fetchOrNull<T>(
+    url: string,
+    ctx: Context,
+    deadlineAt: number,
+    cache: CachePolicy,
+  ): Promise<T | null> {
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs <= 0) {
       throw timeout(
@@ -879,6 +1005,7 @@ export class OpenLibraryService {
       return await this.fetch<T>(url, ctx, 'record', {
         expectedStatuses: [404],
         deadlineMs: remainingMs,
+        cache,
       });
     } catch (err) {
       if (isUpstreamNotFound(err)) return null;
@@ -904,12 +1031,18 @@ export class OpenLibraryService {
    * the cap — so callers keep their single `not_found` path. Every hop runs
    * against `deadlineAt`, so a whole chain ends inside the one budget its
    * caller started.
+   *
+   * Every hop is a cached record. `refresh` fetches each hop fresh instead, for
+   * a caller whose list page just came back empty: a record cached as live may
+   * since have been merged away, and reading it from the cache would turn that
+   * merge into `not_found`.
    */
   private async followMergeRedirects<R extends RawMergeable>(
     chain: MergeChain,
     requestedId: string,
     ctx: Context,
     deadlineAt: number,
+    { refresh = false }: { refresh?: boolean } = {},
   ): Promise<{ raw: R; canonicalId: string } | null> {
     const idKey = `${chain.label.toLowerCase()}Id`;
     let id = chain.normalize(requestedId);
@@ -924,6 +1057,7 @@ export class OpenLibraryService {
         `${BASE_URL}${chain.prefix}${id}.json`,
         ctx,
         deadlineAt,
+        { site: 'record', isAnswer: isRecordAnswer, refresh },
       );
       if (!raw?.key || raw.error === 'notfound') return null;
 
@@ -1044,7 +1178,7 @@ export class OpenLibraryService {
         ia?: string[];
         editions?: unknown;
       }>;
-    }>(url, ctx, 'search').catch((error: unknown) => {
+    }>(url, ctx, 'search', { cache: listPolicy('book_search', 'docs') }).catch((error: unknown) => {
       if (ctx.signal.aborted || !(error instanceof McpError) || error.data?.status !== 422) {
         throw error;
       }
@@ -1268,9 +1402,10 @@ export class OpenLibraryService {
    * A merged work's editions subresource 404s while its record answers 200, so a
    * null page is ambiguous between "no such work" and "this ID was merged away".
    * Only that path pays for the resolution that tells the two apart — a live
-   * work costs one request — and the retry under the canonical ID keeps the
-   * caller's `limit` and `offset`. Every request of the call, redirect hops
-   * included, shares one {@link RETRY_DEADLINE_MS}.
+   * work costs at most one request. The resolution reads every hop fresh, since
+   * a record cached as live may have been merged since, and the retry under the
+   * canonical ID keeps the caller's `limit` and `offset`. Every request of the
+   * call, redirect hops included, shares one {@link RETRY_DEADLINE_MS}.
    *
    * The returned `work_id` is the ID the editions were found under.
    */
@@ -1286,7 +1421,9 @@ export class OpenLibraryService {
     const direct = await this.fetchEditionsPage(id, limit, offset, ctx, deadlineAt);
     if (direct) return direct;
 
-    const resolved = await this.followMergeRedirects(WORK_MERGES, id, ctx, deadlineAt);
+    const resolved = await this.followMergeRedirects(WORK_MERGES, id, ctx, deadlineAt, {
+      refresh: true,
+    });
     // Same ID back means the work resolves but has no editions subresource —
     // retrying it would just repeat the request that returned null.
     if (!resolved || resolved.canonicalId === id) return null;
@@ -1331,7 +1468,7 @@ export class OpenLibraryService {
           works?: Array<{ key: string }>;
         }
       >;
-    }>(url, ctx, deadlineAt);
+    }>(url, ctx, deadlineAt, listPolicy('editions_page', 'entries'));
 
     if (!raw?.entries) return null;
 
@@ -1372,11 +1509,13 @@ export class OpenLibraryService {
    * whose stub carries no name. A credit resolved that way reports the canonical
    * author's ID and name.
    *
-   * Every lookup runs through `batch`. A work lookup that fails or is skipped
-   * leaves the edition with no credits; an author lookup that fails, is
-   * skipped, or finds no author record keeps the credit with its ID as the name.
-   * `gap` reports whether any lookup failed or was skipped — a work or author
-   * the upstream simply has no record for (or answers with a record of another
+   * Every lookup runs through `batch`, keyed by the normalized record ID, so
+   * the editions of one work, and the works crediting one author, share a single
+   * lookup and its outcome. A work lookup that fails or is skipped leaves the
+   * edition with no credits; an author lookup that fails, is skipped, or finds
+   * no author record keeps the credit, named by the ID this work records. `gap`
+   * reports whether any lookup failed or was skipped — a work or author the
+   * upstream simply has no record for (or answers with a record of another
    * type) is not a gap.
    */
   private async workAuthors(
@@ -1384,7 +1523,7 @@ export class OpenLibraryService {
     ctx: Context,
     batch: BestEffortBatch,
   ): Promise<{ authors: EditionAuthor[]; gap?: AuthorLookupGap }> {
-    const work = await batch.run((deadlineAt) =>
+    const work = await batch.runShared(`work:${normalizeWorkId(workKey)}`, (deadlineAt) =>
       this.followMergeRedirects<RawWorkRecord>(WORK_MERGES, workKey, ctx, deadlineAt),
     );
     if (work.status !== 'ok') return { authors: [], gap: work.status };
@@ -1395,8 +1534,10 @@ export class OpenLibraryService {
     const lookups = await Promise.all(
       authorKeys.map(async (key) => {
         const authorId = stripPrefix(key, '/authors/');
-        const author = await batch.run((deadlineAt) =>
-          this.followMergeRedirects<RawAuthorRecord>(AUTHOR_MERGES, authorId, ctx, deadlineAt),
+        const author = await batch.runShared(
+          `author:${normalizeAuthorId(authorId)}`,
+          (deadlineAt) =>
+            this.followMergeRedirects<RawAuthorRecord>(AUTHOR_MERGES, authorId, ctx, deadlineAt),
         );
         const resolved = author.status === 'ok' ? author.value : null;
         const credit: EditionAuthor = {
@@ -1479,13 +1620,28 @@ export class OpenLibraryService {
    * classified outside the retry ladder: a 404 is not retried at all, a gateway
    * failure ends the ladder on its first answer, and only a failure the ladder
    * does retry (a 500, say) costs more than one request.
+   *
+   * The map is reused only when every one of `bibkeys` resolved. The route
+   * answers `{}` when its own processing fails and queues a missed ISBN for
+   * import, so a partly resolved map can be a transient fault, and a later
+   * request can resolve what this one missed.
    */
   private async fetchEditionMap(
     url: string,
+    bibkeys: string[],
     ctx: Context,
   ): Promise<Record<string, { details?: RawEditionDetails }>> {
+    const isAnswer = (body: unknown) =>
+      isRecord(body) &&
+      bibkeys.every((bibkey) => {
+        const entry = body[bibkey];
+        const details = isRecord(entry) ? entry.details : undefined;
+        return isRecord(details) && isNonEmptyString(details.key);
+      });
     try {
-      return await this.fetch<Record<string, { details?: RawEditionDetails }>>(url, ctx, 'record');
+      return await this.fetch<Record<string, { details?: RawEditionDetails }>>(url, ctx, 'record', {
+        cache: { site: 'bibkeys', isAnswer },
+      });
     } catch (err) {
       if (!isBibkeysRouteFault(err)) throw err;
       const status = err.data?.status;
@@ -1520,11 +1676,13 @@ export class OpenLibraryService {
    * an error.
    *
    * Editions whose authors are only recorded on the parent work still need
-   * per-edition lookups. Those run through one {@link BestEffortBatch}, so a
-   * 50-identifier request tapers its follow-up traffic, stops issuing lookups
-   * once one has failed, and finishes — bibkeys request included — inside one
-   * {@link RETRY_DEADLINE_MS}. `authorGaps` names the editions whose authors
-   * are incomplete because of that.
+   * follow-up lookups: one per distinct parent work and one per distinct author
+   * those works credit, however many editions share them. Those run through one
+   * {@link BestEffortBatch}, so a 50-identifier request tapers its follow-up
+   * traffic, stops issuing lookups once one has failed, and finishes — bibkeys
+   * request included — inside one {@link RETRY_DEADLINE_MS}. `authorGaps` names
+   * the editions whose authors are incomplete because of that. No lookup or
+   * outcome is shared with another call.
    *
    * Each resolved row echoes its input as `identifier`, so two inputs naming one
    * edition come back as two rows the caller can tell apart.
@@ -1544,9 +1702,9 @@ export class OpenLibraryService {
     }));
     ctx.log.debug('Fetching editions', { idType, count: requested.length });
 
-    const bibkeys = requested.map((r) => r.bibkey).join(',');
-    const url = `${BASE_URL}/api/books.json?bibkeys=${encodeURIComponent(bibkeys)}&format=json&jscmd=details`;
-    const rawMap = await this.fetchEditionMap(url, ctx);
+    const bibkeys = requested.map((r) => r.bibkey);
+    const url = `${BASE_URL}/api/books.json?bibkeys=${encodeURIComponent(bibkeys.join(','))}&format=json&jscmd=details`;
+    const rawMap = await this.fetchEditionMap(url, bibkeys, ctx);
 
     const batch = new BestEffortBatch({
       concurrency: EDITION_ENRICHMENT_CONCURRENCY,
@@ -1598,13 +1756,22 @@ export class OpenLibraryService {
    * 2xx HTML page, it is classified outside the retry ladder: re-issuing the
    * most expensive query the upstream serves within seconds is the caller's
    * call to make, not this one's.
+   *
+   * A search that timed out or lost shards still answers with the hits it
+   * gathered. Those are returned with `partial` saying how it fell short, since
+   * the matches and the total may both be short of a complete answer.
    */
   async searchInside(
     query: string,
     limit: number,
     offset: number,
     ctx: Context,
-  ): Promise<{ total: number; offset: number; matches: InsideMatch[] }> {
+  ): Promise<{
+    total: number;
+    offset: number;
+    matches: InsideMatch[];
+    partial?: InsidePartialAnswer;
+  }> {
     const qs = new URLSearchParams({
       q: query,
       limit: String(limit),
@@ -1627,7 +1794,9 @@ export class OpenLibraryService {
           highlight?: { text?: string[] };
         }>;
       };
-    } | null>(url, ctx, 'fulltext');
+    } | null>(url, ctx, 'fulltext', {
+      cache: { site: 'full_text', isAnswer: isCompleteInsideAnswer },
+    });
 
     const hits = raw?.hits;
     if (typeof hits?.total !== 'number') {
@@ -1654,7 +1823,10 @@ export class OpenLibraryService {
       });
     }
 
-    return { total: hits.total, offset, matches };
+    const partial = insidePartialAnswer(raw);
+    if (!partial) return { total: hits.total, offset, matches };
+    ctx.log.info('Full-text search answered partially', { ...partial });
+    return { total: hits.total, offset, matches, partial };
   }
 
   // ─── Authors ──────────────────────────────────────────────────────────────────
@@ -1681,7 +1853,7 @@ export class OpenLibraryService {
         top_subjects?: string[];
         ratings_average?: number;
       }>;
-    }>(url, ctx, 'search');
+    }>(url, ctx, 'search', { cache: listPolicy('author_search', 'docs') });
 
     return {
       total: raw.numFound,
@@ -1753,7 +1925,7 @@ export class OpenLibraryService {
         first_publish_date?: string;
         covers?: number[];
       }>;
-    }>(url, ctx, deadlineAt);
+    }>(url, ctx, deadlineAt, listPolicy('author_works_page', 'entries'));
 
     // A 404 maps to null via fetchOrNull; an empty {} 200 carries neither field.
     if (!raw || (raw.size === undefined && raw.entries === undefined)) return null;
@@ -1776,8 +1948,9 @@ export class OpenLibraryService {
    * The works subresource of a merged author 404s even though the author record
    * itself answers 200, so a null page is ambiguous between "no such author" and
    * "this ID was merged away". Only that path pays for the author lookup that
-   * tells the two apart — a live author costs exactly one request.
-   * Every request of the call — direct page, redirect hops, canonical page —
+   * tells the two apart — a live author costs at most one request. The lookup
+   * reads every hop fresh, since a record cached as live may have been merged
+   * since. Every request of the call — direct page, redirect hops, canonical page —
    * shares one {@link RETRY_DEADLINE_MS}.
    *
    * The returned `author_id` is the ID the works were actually found under, so a
@@ -1795,7 +1968,9 @@ export class OpenLibraryService {
     const direct = await this.fetchAuthorWorksPage(id, limit, offset, ctx, deadlineAt);
     if (direct) return direct;
 
-    const resolved = await this.followMergeRedirects(AUTHOR_MERGES, id, ctx, deadlineAt);
+    const resolved = await this.followMergeRedirects(AUTHOR_MERGES, id, ctx, deadlineAt, {
+      refresh: true,
+    });
     // Same ID back means the author resolves but genuinely has no works
     // subresource — retrying it would just repeat the request that returned null.
     if (!resolved || resolved.canonicalId === id) return null;
@@ -1856,7 +2031,7 @@ export class OpenLibraryService {
         edition_count?: number;
         cover_id?: number;
       }>;
-    }>(url, ctx, 'search');
+    }>(url, ctx, 'search', { cache: listPolicy('subject', 'works') });
 
     return {
       subject_name: raw.name ?? subject,

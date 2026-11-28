@@ -223,3 +223,17 @@ export type InsideMatch = {
   snippets: string[];
   score: number;
 };
+
+/**
+ * How a full-text answer fell short of the whole index. The search answers with
+ * the hits it gathered when it hits its time limit or shards fail to respond, so
+ * the matches and the total can be short of what a complete search returns.
+ */
+export type InsidePartialAnswer = {
+  /** The search stopped at the index's time limit. */
+  timedOut: boolean;
+  /** Shards that did not answer; 0 when only the time limit cut the search short. */
+  shardsFailed: number;
+  /** Shards the search ran on, when the index reported the count. */
+  shardsTotal?: number;
+};

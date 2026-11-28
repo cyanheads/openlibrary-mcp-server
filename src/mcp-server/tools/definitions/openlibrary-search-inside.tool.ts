@@ -16,12 +16,26 @@ import {
 } from '@/mcp-server/tools/limit-policy.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
 import { isBlank } from '@/services/open-library/search-criteria.js';
+import type { InsidePartialAnswer } from '@/services/open-library/types.js';
 
 /**
  * `/search/inside.json` serves `offset + limit` up to this many results; past it, it answers
  * HTTP 200 with an error object in place of hits, which no retry changes.
  */
 const RESULT_WINDOW = 10_000;
+
+/** Discloses a full-text answer the index gave only in part, which a retry may complete. */
+function partialAnswerNotice({ timedOut, shardsFailed, shardsTotal }: InsidePartialAnswer): string {
+  const shards =
+    shardsFailed > 0
+      ? `${shardsFailed}${shardsTotal === undefined ? '' : ` of ${shardsTotal}`} index shards did not respond`
+      : undefined;
+  const shortfall =
+    shards && timedOut
+      ? `${shards} and the search reached its time limit`
+      : (shards ?? 'the search reached its time limit');
+  return `Open Library's full-text index answered only in part (${shortfall}), so the matches and the total may be short — retrying the same query may return more.`;
+}
 
 export const openlibrarySearchInside = tool('openlibrary_search_inside', {
   title: 'Search Inside Books',
@@ -124,7 +138,7 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
       .string()
       .optional()
       .describe(
-        'Guidance for an empty page, a requested limit above the page ceiling, or a page shortened to end at the 10,000-result window. Absent when none applies.',
+        'Guidance for an empty page, a requested limit above the page ceiling, a page shortened to end at the 10,000-result window, or an answer the full-text index gave only in part. Absent when none applies.',
       ),
   },
 
@@ -170,8 +184,11 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
     // request matched items, and reporting 0 would misdirect the correction.
     ctx.enrich.total(result.total);
 
+    const partialNotice = result.partial ? partialAnswerNotice(result.partial) : undefined;
+    // A partial answer cannot show that no book contains the passage, and its total is a lower
+    // bound, so an empty page past it cannot name the last offset either.
     const emptyNotice =
-      result.matches.length > 0
+      result.matches.length > 0 || result.partial
         ? undefined
         : result.total > 0
           ? pastEndNotice(
@@ -181,7 +198,7 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
               'the query itself matched',
             )
           : `No scanned book contains ${escapeMarkdownInline(input.query)}. An exact-phrase query only matches the wording as printed — drop the quotes to match the terms independently, or shorten the phrase.`;
-    const notice = composeNotices(limitNotice, windowNotice, emptyNotice);
+    const notice = composeNotices(limitNotice, windowNotice, partialNotice, emptyNotice);
     if (notice) ctx.enrich.notice(notice);
 
     return { total: result.total, offset: result.offset, matches: result.matches };

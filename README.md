@@ -59,6 +59,8 @@ Both resources mirror data also available via `openlibrary_get_work` and `openli
 
 Paginated tools return at most 1,000 rows per call, except `openlibrary_search_inside` at 100. Larger positive integer limits are clamped with a notice showing the applied limit and, when a later page exists, the next offset. `OPENLIBRARY_CLAMP_LIMITS=false` restores schema rejection above 100 rows. Text and structured output carry the same complete domain data, including arrays and numeric precision.
 
+Catalog answers can be served from an in-process cache — records for up to 24 h, edition, author-works, and full-text pages for up to 1 h, searches and subjects for up to 15 min — while `include_availability` is always read live.
+
 ### `openlibrary_search_books` <sub>tool</sub>
 
 - Free-text query with Solr field prefixes (`title:`, `author:`, `subject:`, `publisher:`, `isbn:`, `language:`, plus `ia:<ia_identifier>`, `author_key:<author_id>`, `first_publish_year:[1900 TO 1950]`, `ebook_access:public`) or dedicated filter parameters; 1–1000 results per page (default 10), offset pagination
@@ -68,6 +70,7 @@ Paginated tools return at most 1,000 rows per call, except `openlibrary_search_i
 - `include_availability` adds live Internet Archive borrow/read status, off by default, at the cost of one additional search request per 100 returned works with an Internet Archive scan; flags Open Library leaves out are omitted rather than reported as `false`, and `availability: null` means none was returned for the work. A lookup that does not complete never fails the search: those works read `null` and the notice names them as unknown
 - Returns work-level records with edition counts, cover IDs, subjects, and Internet Archive identifiers
 - Optional `matching_edition` and `matching_edition_count` preserve the Search API's selected edition and matching count. The selected edition is provider-ranked; it does not prove that every unfielded search term matches that edition
+- A `*` wildcard goes at the end of a term (`story*`); a `query` term outside any field that begins with `*` (`*story`) fails as `leading_wildcard` before any request, since Open Library cannot search it and answers HTTP 500. Quoted phrases, fielded terms (`title:*story`, `subject:*story`), the `title` filter, and queries under three characters (which keep their 422 path to `invalid_search_query`) are sent unchanged
 - `invalid_search_query` reports upstream HTTP 422 validation with recovery guidance
 
 ---
@@ -86,7 +89,7 @@ Paginated tools return at most 1,000 rows per call, except `openlibrary_search_i
 - List editions of a work by Work ID (OL…W), optionally `/works/`-prefixed; 1–1000 per page (default 10), offset pagination, with the requested `offset` echoed in the output; an offset at or past the total returns an empty page with a notice naming the last offset that returns a result
 - Same `work_id` validation as `openlibrary_get_work` — an ISBN resolves to its work through `openlibrary_get_edition` (`id_type: "isbn"`)
 - Returns ISBN-10/13, publishers, languages, page count, cover IDs, and edition OLIDs (OL…M), plus `physical_format`, `edition_name`, and the edition-level credits `subtitle`, `by_statement`, `contributors` (name and role), `contributions` (legacy credit strings), and `translated_from` (MARC language codes) when recorded, all verbatim
-- A merged work ID stays reachable — the editions of the canonical work come back under its ID in `work_id`, with an enrichment notice naming both IDs; a live work costs one request
+- A merged work ID stays reachable — the editions of the canonical work come back under its ID in `work_id`, with an enrichment notice naming both IDs; a live work costs at most one request
 - `not_found` when the Work ID doesn't exist or its redirect chain reaches no work
 
 ---
@@ -94,9 +97,11 @@ Paginated tools return at most 1,000 rows per call, except `openlibrary_search_i
 ### `openlibrary_get_edition` <sub>tool</sub>
 
 - Accepts 1–1,000 input strings, deduplicates exact strings, and processes the first 50 distinct identifiers in one upstream batch; the remainder is returned as `unprocessed` for resubmission. Every identifier shares one `id_type`: `isbn` (10 or 13 digits, an ISBN-10 may end in an `X` check digit), `oclc` (numeric), `lccn` (any non-blank string), or `olid` (OL…M). With `OPENLIBRARY_CLAMP_LIMITS=false`, the input array is limited to 50 entries
+- `id` and `id_value` are accepted as aliases of `identifiers`, and a single identifier may be sent as a plain string
 - Partial success: identifiers that resolve return in `editions` (request order), each row carrying its `identifier` exactly as supplied; the rest land in `unresolved` with `invalid_identifier` (malformed or blank, never sent upstream) or `not_found` (well-formed, no record) — the call fails only when nothing resolves
+- Open Library answers a failure of its batch lookup exactly as it answers a miss, so an all-miss batch earns one retry before the identifiers are treated as absent
 - `upstream_unavailable` (retryable) when Open Library's batch lookup itself fails — an HTTP error status other than a rate limit, or an HTML page or other body that is not JSON — so an upstream outage never reads as a missing edition
-- Authors come inline — the edition's own credits, or ones marked `source: "work"` recovered from the parent work when the edition itself lists none; if those lookups fail, the batch still returns, and an enrichment notice names the editions whose authors are missing or shown by ID
+- Authors come inline — the edition's own credits, or ones marked `source: "work"` recovered from the parent work when the edition itself lists none; each distinct parent work and author is looked up once per batch; if those lookups fail, the batch still returns, and an enrichment notice names the editions whose authors are missing or shown by ID
 - Returns ISBN-10/13, OCLC, LCCN, LC call numbers, publishers, all cataloged `languages`, page count, cover IDs, parent work ID, and an Internet Archive `ebook_url` when one exists. The singular `language` remains the first cataloged language; `physical_format`, `edition_name`, and the credits `subtitle`, `by_statement`, `contributors`, `contributions`, and `translated_from` preserve the catalog's wording when present
 - If no processed identifier resolves, the typed error also carries every `unprocessed` identifier in its data and recovery hint
 
@@ -144,6 +149,7 @@ Paginated tools return at most 1,000 rows per call, except `openlibrary_search_i
 - 1–100 results per page (default 10), offset pagination; each result carries a relevance score comparable only within its own result set. The full-text index serves only its first 10,000 results: a page that would run past them is shortened with a notice, and an offset of 10000 or more fails as `offset_past_result_window`. A blank query fails as `no_search_criteria`
 - Results key on Internet Archive `ia_identifier`, not Open Library work IDs — pass it to `openlibrary_search_books` as query `ia:<ia_identifier>` to reach the work and, in `matching_edition`, the edition holding that scan
 - `upstream_unavailable` (retryable) when the index answers without a result set, so a failed search never reads as "no book contains this"
+- An answer the index gave only in part (a timed-out search or failed index shards) returns its hits with a notice that the matches and total may be short and a retry may return more; a partial answer with no hits never claims that no book contains the passage
 
 ---
 
@@ -180,6 +186,7 @@ Open Library-specific:
 - Work → editions and author → works drill-down, with explicit OLID cross-links between tool outputs
 - Configurable `User-Agent` header (`OPENLIBRARY_USER_AGENT`) identifying the server per Open Library's bot-blocking convention
 - Batch edition resolution — up to 50 ISBN/OCLC/LCCN/OLID identifiers in one upstream call, with per-identifier partial-failure reporting
+- In-process response cache — work, author, and edition records for up to 24 h, edition, author-works, and full-text pages for 1 h, searches and subjects for 15 min; only complete answers are stored, and availability is never cached
 - Timeouts sized per endpoint class (10 s record lookups, 30 s searches, 45 s full-text) inside a 50 s retry budget, so a slow upstream is waited on and a failing one returns a classified error before a typical 60 s client timeout; gateway errors are not retried in a loop
 
 Agent-friendly output:
@@ -230,7 +237,7 @@ For Docker or a source build, see [Running the server](#running-the-server).
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth` | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.) | `info` |
 | `MCP_GC_PRESSURE_INTERVAL_MS` | Opt-in Bun-only forced-GC pressure loop (ms). Recommended starting point if heap growth is observed: `60000`. | `0` (disabled) |
-| `LOGS_DIR` | Directory for log files (Node.js only) | `<project-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1` | `in-memory` |
 | `OPENLIBRARY_USER_AGENT` | User-Agent sent with all Open Library API requests. Include a contact email per community convention. | `openlibrary-mcp-server casey@caseyjhand.com` |
 | `OPENLIBRARY_CLAMP_LIMITS` | Clamp page limits to each page tool's ceiling (1,000 rows; 100 for `openlibrary_search_inside`) and process the first 50 distinct edition identifiers, returning the remainder. `false` restores strict input bounds of 100 rows and 50 raw identifiers. | `true` |

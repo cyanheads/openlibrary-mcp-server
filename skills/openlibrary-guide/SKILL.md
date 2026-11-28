@@ -4,7 +4,7 @@ description: Use with openlibrary_* tools when identifying a book from a passage
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -22,6 +22,8 @@ Passage search yields Internet Archive item identifiers, also found among a cata
 - Verify the edition before asserting a particular translation, publisher, date, format, or printing. Work-level search matches establish a candidate work; they do not establish that one edition satisfies every requested condition. Missing edition metadata remains unknown.
 - Check unresolved identifiers and author-recovery notices before calling a bibliography complete. A credit recovered from the parent work does not establish an edition-specific translator, editor, or other contributor; an edition's own `contributors` and `contributions` do, and `contributions` can name people `contributors` omits, so read both. An empty author list accompanied by a recovery notice is incomplete evidence.
 - A search needs a non-blank query, title, author, subject, publisher, or isbn; blank criteria count as absent, and a language or sort alone searches nothing. Supply a real criterion rather than reading the refusal as no matches.
+- Put a `*` wildcard at the end of a term (`story*`); a query term outside any field that begins with `*` is refused before any request, so move the `*` rather than reading the refusal as no matches.
+- When every identifier in an `openlibrary_get_edition` batch comes back `not_found`, retry the call once before treating them as absent: Open Library answers a failure of its batch lookup exactly as it answers a miss.
 - Request live availability before answering whether a copy can be read or borrowed now. Missing flags, absent availability, and an availability error are unknowns. An IA item or reading URL alone does not prove unrestricted access.
 - Compare the total with the returned page and its offset before treating an empty page as no matches. A timeout or upstream failure says nothing about whether a book or passage exists. Even a genuine zero-match result establishes only that the current query found nothing in this index.
 - Use the canonical work or author ID returned after a merge for subsequent lookups.
@@ -49,7 +51,7 @@ Disambiguate people using biographical details and representative works before a
 
 ### Identify a remembered passage
 
-Use openlibrary_search_inside when the text of a passage is the evidence. Double quotes request an exact phrase; unquoted words search more broadly. A genuine zero match can justify shortening the phrase or removing quotes. Allow for the slower full-text endpoint before switching tactics; an upstream failure calls for retrying later, not rewriting a supposedly unsuccessful query.
+Use openlibrary_search_inside when the text of a passage is the evidence. Double quotes request an exact phrase; unquoted words search more broadly. A genuine zero match can justify shortening the phrase or removing quotes. Allow for the slower full-text endpoint before switching tactics; an upstream failure calls for retrying later, not rewriting a supposedly unsuccessful query. A notice that the index answered only in part means the matches and total may be short and cannot show absence; retry the same query, which may return more.
 
 Read the returned snippets as evidence of the matched scan. Follow its IA identifier to `https://archive.org/details/{ia_identifier}`. To connect it to Open Library metadata, pass the identifier to openlibrary_search_books as query `ia:<ia_identifier>`, which returns the work and, in `matching_edition`, the edition holding that scan. When that matches nothing, search using the candidate title or creator and compare IA identifiers before asserting that the scan and catalog record correspond. The full-text index serves only its first 10,000 results, so narrow or quote the query to reach matches ranked below them. Relevance scores compare hits within that result set; they are not confidence percentages.
 

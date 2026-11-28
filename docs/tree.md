@@ -1,6 +1,6 @@
 # openlibrary-mcp-server - Directory Structure
 
-Generated on: 2026-11-16 04:46:14
+Generated on: 2026-11-28 05:34:30
 
 ```text
 openlibrary-mcp-server/
@@ -173,6 +173,7 @@ openlibrary-mcp-server/
 │   │       ├── language-codes.ts
 │   │       ├── language-records.ts
 │   │       ├── open-library-service.ts
+│   │       ├── response-cache.ts
 │   │       ├── search-criteria.ts
 │   │       └── types.ts
 │   └── index.ts
@@ -190,6 +191,7 @@ openlibrary-mcp-server/
 │   │   ├── language-codes.test.ts
 │   │   ├── open-library-fetch-policy.test.ts
 │   │   ├── open-library-service.test.ts
+│   │   ├── response-cache.test.ts
 │   │   └── search-criteria.test.ts
 │   ├── tools/
 │   │   ├── empty-heading-placeholders.tool.test.ts

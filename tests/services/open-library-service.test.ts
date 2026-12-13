@@ -191,9 +191,91 @@ describe('OpenLibraryService — metadata and normalization', () => {
       await expect(
         getOpenLibraryService().getAuthorWorks(id, 10, 0, createMockContext()),
       ).resolves.toBeNull();
+      for (const result of [
+        await runToolContract(openlibraryGetAuthor, { author_id: id }),
+        await runToolContract(openlibraryGetAuthorWorks, { author_id: id }),
+      ]) {
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'not_found' } },
+        });
+      }
       expect(fetchSpy).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['OL1A', 'OL031353A'])('preserves the digits in %s for works', async (author_id) => {
+    const fetchSpy = mockFetchRoutes({
+      [`/authors/${author_id}/works.json`]: { size: 1, entries: [{ key: '/works/OL1W' }] },
+    });
+    const result = await runToolContract(openlibraryGetAuthorWorks, { author_id });
+    expect(result.structuredContent).toMatchObject({ author_id, total: 1 });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves edition-specific credits in one paged request', async () => {
+    const fetchSpy = mockFetchRoutes({
+      '/works/OL35628W/editions.json?limit=1000&offset=10': {
+        size: 16,
+        entries: [
+          {
+            key: '/books/OL28126670M',
+            authors: [{ key: '/authors/OL30802A' }, { key: '/authors/OL7922775A' }],
+            contributors: [{ role: 'Narrator/Reader', name: 'Aldrich Barrett' }],
+          },
+          { key: '/books/OL62337056M', works: [{ key: '/works/OL35628W' }] },
+          { key: '/books/OL2M', authors: null },
+          { key: '/books/OL3M', authors: [] },
+          { key: '/books/OL4M', authors: {} },
+          {
+            key: '/books/OL5M',
+            authors: [
+              { key: '/authors/OL9A' },
+              null,
+              {},
+              { key: 7 },
+              { key: '/authors/' },
+              { key: '/works/OL1W' },
+              { key: '/authors/bad' },
+              { key: '/authors/OL2A/foo' },
+              { author: { key: '/authors/OL1A' } },
+              { key: 'ol03a' },
+              { key: '/authors/OL9A' },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await runToolContract(openlibraryGetEditions, {
+      work_id: 'OL35628W',
+      limit: 1000,
+      offset: 10,
+    });
+    const { editions } = openlibraryGetEditions.output.parse(result.structuredContent);
+    expect(editions[0]).toMatchObject({
+      edition_id: 'OL28126670M',
+      contributors: [{ name: 'Aldrich Barrett', role: 'Narrator/Reader' }],
+    });
+    const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
+    expect(text).toContain('Aldrich Barrett (Narrator/Reader)');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(editions.map((edition) => edition.author_ids)).toEqual([
+      ['OL30802A', 'OL7922775A'],
+      [],
+      [],
+      [],
+      [],
+      ['OL9A', 'OL03A', 'OL9A'],
+    ]);
+    expect(text.split('\n').filter((line) => line.startsWith('**Author IDs:**'))).toEqual([
+      '**Author IDs:** OL30802A, OL7922775A',
+      '**Author IDs:** []',
+      '**Author IDs:** []',
+      '**Author IDs:** []',
+      '**Author IDs:** []',
+      '**Author IDs:** OL9A, OL03A, OL9A',
+    ]);
+  });
 
   it.each([' Science Fiction ', '\tScience   Fiction\n', ' 科学 小说 '])(
     'trims subject %s before normalizing',
@@ -3546,8 +3628,8 @@ describe('OpenLibraryService — author lookups reject records of another type',
   });
 
   it.each([
-    ['a work', 'OL45804W', WORK_AT_AUTHOR_URL],
-    ['an edition', 'OL7353617M', EDITION_AT_AUTHOR_URL],
+    ['a work', 'OL45804A', WORK_AT_AUTHOR_URL],
+    ['an edition', 'OL7353617A', EDITION_AT_AUTHOR_URL],
   ])(
     'getAuthor reports %s record answering an author URL as absent',
     async (_label, id, record) => {
@@ -3574,20 +3656,19 @@ describe('OpenLibraryService — author lookups reject records of another type',
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('getAuthorWorks reports a work ID as absent after one resolution request', async () => {
-    // The works subresource 404s for a non-author ID, so the resolver runs.
-    const fetchSpy = mockFetchRoutes({ '/authors/OL45804W.json': WORK_AT_AUTHOR_URL });
+  it('getAuthorWorks reports a work record as absent after one resolution request', async () => {
+    const fetchSpy = mockFetchRoutes({ '/authors/OL45804A.json': WORK_AT_AUTHOR_URL });
 
     await expect(
-      getOpenLibraryService().getAuthorWorks('OL45804W', 10, 0, createMockContext()),
+      getOpenLibraryService().getAuthorWorks('OL45804A', 10, 0, createMockContext()),
     ).resolves.toBeNull();
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('openlibrary_get_author fails not_found with no merge notice for a work ID', async () => {
-    mockFetchRoutes({ '/authors/OL45804W.json': WORK_AT_AUTHOR_URL });
+  it('openlibrary_get_author fails not_found with no merge notice for a work record', async () => {
+    mockFetchRoutes({ '/authors/OL45804A.json': WORK_AT_AUTHOR_URL });
 
-    const result = await runToolContract(openlibraryGetAuthor, { author_id: 'OL45804W' });
+    const result = await runToolContract(openlibraryGetAuthor, { author_id: 'OL45804A' });
 
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
@@ -3597,10 +3678,10 @@ describe('OpenLibraryService — author lookups reject records of another type',
     expect(contentText(result)).not.toContain('merged record');
   });
 
-  it('openlibrary_get_author_works fails not_found with no merge notice for a work ID', async () => {
-    mockFetchRoutes({ '/authors/OL45804W.json': WORK_AT_AUTHOR_URL });
+  it('openlibrary_get_author_works fails not_found with no merge notice for a work record', async () => {
+    mockFetchRoutes({ '/authors/OL45804A.json': WORK_AT_AUTHOR_URL });
 
-    const result = await runToolContract(openlibraryGetAuthorWorks, { author_id: 'OL45804W' });
+    const result = await runToolContract(openlibraryGetAuthorWorks, { author_id: 'OL45804A' });
 
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
@@ -3609,12 +3690,12 @@ describe('OpenLibraryService — author lookups reject records of another type',
     expect(contentText(result)).not.toContain('merged record');
   });
 
-  it('the author resource reports an edition OLID as NotFound', async () => {
-    mockFetchRoutes({ '/authors/OL7353617M.json': EDITION_AT_AUTHOR_URL });
+  it('the author resource reports an edition record as NotFound', async () => {
+    mockFetchRoutes({ '/authors/OL7353617A.json': EDITION_AT_AUTHOR_URL });
 
-    const params = openlibraryAuthorResource.params!.parse({ author_id: 'OL7353617M' });
+    const params = openlibraryAuthorResource.params!.parse({ author_id: 'OL7353617A' });
     const ctx = createMockContext({
-      uri: new URL('openlibrary://authors/OL7353617M'),
+      uri: new URL('openlibrary://authors/OL7353617A'),
       errors: openlibraryAuthorResource.errors,
     });
     const error = await Promise.resolve(openlibraryAuthorResource.handler(params, ctx)).catch(
@@ -3673,6 +3754,20 @@ describe('OpenLibraryService — OLID case canonicalization', () => {
     '/authors/ol31353a',
     'OL31353A',
     '/authors/OL31353A',
+    '/authors/OL31353A/',
+    'OL%33%31%33%35%33A',
+    '%2Fauthors%2Fol31353a%2F',
+    '/OL31353A',
+    '%2FOL31353A',
+    './OL31353A',
+    '/authors/OL31353A//',
+    'OL31353A%2F%2F',
+    'OL31353A/%2E',
+    'OL31353A/./',
+    '\\OL31353A',
+    'OL31353A\\',
+    'OL31\t353A',
+    'OL31\r353A\n',
   ];
 
   function contentText(result: { content: unknown[] }): string {
@@ -3743,6 +3838,48 @@ describe('OpenLibraryService — OLID case canonicalization', () => {
     expect(requestedUrls(fetchSpy)).toEqual(['https://openlibrary.org/authors/OL31353A.json']);
   });
 
+  it('directs name lookups to author search before any request on every author surface', async () => {
+    const fetchSpy = mockFetchRoutes({});
+    const failure = {
+      code: JsonRpcErrorCode.ValidationError,
+      data: {
+        reason: 'invalid_author_id',
+        recovery: { hint: expect.stringMatching(/OL<digits>A.*openlibrary_search_authors/) },
+      },
+    };
+    const author_id = 'Ursula K. Le Guin';
+    for (const definition of [
+      openlibraryGetAuthor,
+      openlibraryGetAuthorWorks,
+      openlibraryAuthorResource,
+    ]) {
+      expect(definition.errors).toContainEqual(
+        expect.objectContaining({
+          code: failure.code,
+          reason: failure.data.reason,
+          recovery: failure.data.recovery.hint,
+        }),
+      );
+    }
+    for (const result of [
+      await runToolContract(openlibraryGetAuthor, { author_id }),
+      await runToolContract(openlibraryGetAuthorWorks, { author_id }),
+    ]) {
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({ error: failure });
+      expect(contentText(result)).toContain('OL\\<digits>A');
+      expect(contentText(result)).toContain('openlibrary_search_authors');
+    }
+    const ctx = createMockContext({
+      uri: new URL('openlibrary://authors/Ursula%20K.%20Le%20Guin'),
+      errors: openlibraryAuthorResource.errors,
+    });
+    await expect(
+      openlibraryAuthorResource.handler({ author_id: encodeURIComponent(author_id) }, ctx),
+    ).rejects.toMatchObject(failure);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it.each(['ol45804w', 'Ol45804W', 'OL45804w', '/works/ol45804w', 'OL45804W', '/works/OL45804W'])(
     'the work resource resolves %s in one request',
     async (workId) => {
@@ -3760,19 +3897,49 @@ describe('OpenLibraryService — OLID case canonicalization', () => {
     },
   );
 
-  // Only an ID shaped like the record kind's own OLID changes: the permissive
-  // author_id keeps every other spelling, including another kind's OLID.
-  it.each(['31353', 'ol31353', 'olx31353a', 'ol31353ab', 'ol45804w', 'ol7353617m', 'abc'])(
-    'getAuthor sends the non-author-OLID %s unchanged',
-    async (authorId) => {
-      const fetchSpy = mockFetchRoutes({});
-
-      await expect(
-        getOpenLibraryService().getAuthor(authorId, createMockContext()),
-      ).resolves.toBeNull();
-      expect(requestedUrls(fetchSpy)).toEqual([`https://openlibrary.org/authors/${authorId}.json`]);
-    },
-  );
+  it.each([
+    '31353',
+    'ol31353',
+    'olx31353a',
+    'ol31353ab',
+    'ol45804w',
+    'ol7353617m',
+    'abc',
+    'OL45804W',
+    'OL7353617M',
+    'Ursula K. Le Guin',
+    'https://openlibrary.org/authors/OL31353A',
+    'OL31353A/slug',
+    'OL31353A/../OL1A',
+    'OL31353A/%2E%2E',
+    './OL31353A/OL1A',
+    'OL31353A\\slug',
+    '%5COL31353A',
+    'OL31%09353A',
+    'OL31353A%0A',
+    '\r\n',
+    './',
+    '/',
+    '/authors//',
+    'OL1A%2Fslug',
+    'OL1A.json',
+    'OL1A%',
+    'OL%FF1A',
+    'OL%2531A',
+    'OL1A?query',
+  ])('rejects invalid author input %s before a lookup', async (authorId) => {
+    const fetchSpy = mockFetchRoutes({});
+    const svc = getOpenLibraryService();
+    const failure = {
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'invalid_author_id' },
+    };
+    await expect(svc.getAuthor(authorId, createMockContext())).rejects.toMatchObject(failure);
+    await expect(svc.getAuthorWorks(authorId, 10, 0, createMockContext())).rejects.toMatchObject(
+      failure,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 
   it.each(['45804', 'ol45804', 'olx45804w', 'ol45804wx', 'ol31353a', 'ol7353617m', 'abc'])(
     'getWork sends the non-work-OLID %s unchanged',
@@ -3785,18 +3952,6 @@ describe('OpenLibraryService — OLID case canonicalization', () => {
       expect(requestedUrls(fetchSpy)).toEqual([`https://openlibrary.org/works/${workId}.json`]);
     },
   );
-
-  it('getAuthorWorks sends a non-author-OLID unchanged on both requests', async () => {
-    const fetchSpy = mockFetchRoutes({});
-
-    await expect(
-      getOpenLibraryService().getAuthorWorks('ol45804w', 10, 0, createMockContext()),
-    ).resolves.toBeNull();
-    expect(requestedUrls(fetchSpy)).toEqual([
-      'https://openlibrary.org/authors/ol45804w/works.json?limit=10&offset=0',
-      'https://openlibrary.org/authors/ol45804w.json',
-    ]);
-  });
 
   // The bibkeys route matches LCCNs case-sensitively the other way — LCCN:sn84003854
   // resolves and LCCN:SN84003854 matches nothing — and resolves an OLID in any case,

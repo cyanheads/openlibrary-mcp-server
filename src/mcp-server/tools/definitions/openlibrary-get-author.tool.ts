@@ -7,8 +7,9 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
+  AUTHOR_ID_RECOVERY,
   getOpenLibraryService,
-  normalizeAuthorId,
+  requestedAuthorId,
 } from '@/services/open-library/open-library-service.js';
 
 export const openlibraryGetAuthor = tool('openlibrary_get_author', {
@@ -20,7 +21,7 @@ export const openlibraryGetAuthor = tool('openlibrary_get_author', {
     author_id: z
       .string()
       .describe(
-        'Open Library Author ID. Format: OL…A (e.g., "OL24638A"), in any case. A leading "/authors/" prefix is stripped if provided.',
+        'Open Library Author ID in any case (e.g., OL24638A), optionally with an "/authors/" prefix and a trailing slash. For names, use openlibrary_search_authors.',
       ),
   }),
   output: z.object({
@@ -60,9 +61,16 @@ export const openlibraryGetAuthor = tool('openlibrary_get_author', {
   },
   errors: [
     {
+      reason: 'invalid_author_id',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The supplied author_id is a name, another record type, or a malformed author ID.',
+      recovery: AUTHOR_ID_RECOVERY,
+      thrownBy: 'service',
+    },
+    {
       reason: 'not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'Author ID does not exist on Open Library, names a record that is not an author (a work or edition OLID), or redirects to no reachable author.',
+      when: 'The author ID is empty or resolves to no author, including after a redirect.',
       recovery:
         'Verify the OLID format (e.g., "OL24638A") or use openlibrary_search_authors to find the correct ID.',
     },
@@ -79,7 +87,7 @@ export const openlibraryGetAuthor = tool('openlibrary_get_author', {
     // be a different author's than was asked for. `format()` never sees the input,
     // so the substitution is disclosed here — and only on an actual difference, or
     // every ordinary lookup would carry an empty notice.
-    const requested = normalizeAuthorId(input.author_id);
+    const requested = requestedAuthorId(input.author_id);
     if (result.author_id !== requested) {
       ctx.enrich.notice(
         `${requested} is a merged record; this is the canonical author ${result.author_id}. Use ${result.author_id} for further lookups.`,

@@ -5,7 +5,10 @@
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
+import {
+  AUTHOR_ID_RECOVERY,
+  getOpenLibraryService,
+} from '@/services/open-library/open-library-service.js';
 
 export const openlibraryAuthorResource = resource('openlibrary://authors/{author_id}', {
   name: 'openlibrary-author',
@@ -42,9 +45,16 @@ export const openlibraryAuthorResource = resource('openlibrary://authors/{author
 
   errors: [
     {
+      reason: 'invalid_author_id',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The supplied author_id is a name, another record type, or a malformed author ID.',
+      recovery: AUTHOR_ID_RECOVERY,
+      thrownBy: 'service',
+    },
+    {
       reason: 'not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The requested author does not exist on Open Library.',
+      when: 'The author ID is empty or resolves to no author, including after a redirect.',
       recovery: 'Verify the Author ID or find an author with openlibrary_search_authors and retry.',
     },
   ],

@@ -24,7 +24,7 @@ import {
 export const openlibraryGetEditions = tool('openlibrary_get_editions', {
   title: 'Get Editions',
   description:
-    'List editions of a work — different publishers, languages, formats, translations, and print runs. Returns ISBNs, publisher, language, page count, edition OLIDs, and edition-level credits: subtitle, by-statement, translators and other contributors, and the language translated from. Use after openlibrary_get_work or openlibrary_search_books to find a specific printing. A merged work ID resolves to the work it was merged into. To reach a work from an ISBN, call openlibrary_get_edition with id_type "isbn" — its work_id output is the parent work.',
+    'List editions of a work — different publishers, languages, formats, translations, and print runs. Returns ISBNs, publisher, language, page count, edition OLIDs, and edition-level credits including author IDs, subtitle, by-statement, translators and other contributors, and the language translated from. Use after openlibrary_get_work or openlibrary_search_books to find a specific printing. A merged work ID resolves to the work it was merged into. To reach a work from an ISBN, call openlibrary_get_edition with id_type "isbn" — its work_id output is the parent work.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     work_id: z
@@ -62,6 +62,11 @@ export const openlibraryGetEditions = tool('openlibrary_get_editions', {
             title: z
               .string()
               .describe('Edition title (may differ from work title for translated editions).'),
+            author_ids: z
+              .array(z.string())
+              .describe(
+                'Author IDs recorded on this edition, in catalog order. [] means no usable IDs were recorded and authorship is unknown. Use openlibrary_get_edition for names and work-level fallback.',
+              ),
             subtitle: z
               .string()
               .optional()
@@ -212,6 +217,7 @@ export const openlibraryGetEditions = tool('openlibrary_get_editions', {
         if (ed.title === '') lines.push('**Title:** ""');
       }
       lines.push(`**Edition ID:** ${escapeMarkdownInline(ed.edition_id)}`);
+      lines.push(`**Author IDs:** ${list(ed.author_ids)}`);
       if (ed.subtitle !== undefined) lines.push(`**Subtitle:** ${literal(ed.subtitle)}`);
       if (ed.by_statement !== undefined)
         lines.push(`**By statement:** ${literal(ed.by_statement)}`);

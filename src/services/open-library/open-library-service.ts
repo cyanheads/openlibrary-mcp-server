@@ -478,8 +478,41 @@ function canonicalOlid(id: string, shape: RegExp): string {
  * Normalizes an author identifier to its bare OLID form ("/authors/ol24638a" →
  * "OL24638A"). An ID that is not shaped like an author OLID keeps its spelling.
  */
-export function normalizeAuthorId(authorId: string): string {
+function normalizeAuthorId(authorId: string): string {
   return canonicalOlid(stripPrefix(authorId, '/authors/'), AUTHOR_OLID);
+}
+
+/** Recovery for both author tools and the author resource. */
+export const AUTHOR_ID_RECOVERY =
+  'Pass an OL<digits>A author ID (e.g., OL31353A). For a name, use openlibrary_search_authors first.';
+
+function invalidAuthorId(): McpError {
+  return validationError('author_id must be an Open Library Author ID.', {
+    reason: 'invalid_author_id',
+    recovery: { hint: AUTHOR_ID_RECOVERY },
+  });
+}
+
+/** Decode caller input once, including resource path escapes, before comparing merge IDs. */
+export function requestedAuthorId(value: string): string {
+  let decoded: string;
+  try {
+    /**
+     * URL parsing strips literal tabs and line breaks and treats backslashes as separators.
+     * Apply those rules before decoding so escaped control characters stay invalid.
+     */
+    decoded = decodeURIComponent(value.replace(/[\t\r\n]/g, '').replaceAll('\\', '/'));
+  } catch (error) {
+    if (error instanceof URIError) throw invalidAuthorId();
+    throw error;
+  }
+  if (value === '' || decoded === '/authors/') return '';
+  const path = stripPrefix(decoded, '/authors/');
+  // Empty and current-directory segments add no name. Never resolve a parent segment.
+  const parts = path.split('/').filter((part) => part !== '' && part !== '.');
+  const id = parts[0];
+  if (parts.length !== 1 || !id || !AUTHOR_OLID.test(id)) throw invalidAuthorId();
+  return id.toUpperCase();
 }
 
 /**
@@ -1456,6 +1489,7 @@ export class OpenLibraryService {
         RawEditionCredits & {
           key: string;
           title?: string;
+          authors?: unknown;
           publish_date?: string;
           physical_format?: unknown;
           edition_name?: unknown;
@@ -1475,6 +1509,11 @@ export class OpenLibraryService {
     const editions: EditionSummary[] = raw.entries.map((e) => ({
       edition_id: stripPrefix(e.key ?? '', '/books/'),
       title: e.title ?? '',
+      author_ids: arrayEntries(e.authors).flatMap((entry) => {
+        if (!isRecord(entry) || typeof entry.key !== 'string') return [];
+        const id = stripPrefix(entry.key, '/authors/');
+        return AUTHOR_OLID.test(id) ? [id.toUpperCase()] : [];
+      }),
       ...editionCredits(e),
       ...(e.publish_date ? { publish_date: e.publish_date } : {}),
       ...(typeof e.physical_format === 'string' && e.physical_format.length > 0
@@ -1874,7 +1913,7 @@ export class OpenLibraryService {
   async getAuthor(authorId: string, ctx: Context): Promise<AuthorDetail | null> {
     const resolved = await this.followMergeRedirects<RawAuthorRecord>(
       AUTHOR_MERGES,
-      authorId,
+      requestedAuthorId(authorId),
       ctx,
       Date.now() + RETRY_DEADLINE_MS,
     );
@@ -1963,7 +2002,7 @@ export class OpenLibraryService {
     ctx: Context,
   ): Promise<{ total: number; author_id: string; works: AuthorWork[] } | null> {
     const deadlineAt = Date.now() + RETRY_DEADLINE_MS;
-    const id = normalizeAuthorId(authorId);
+    const id = requestedAuthorId(authorId);
 
     const direct = await this.fetchAuthorWorksPage(id, limit, offset, ctx, deadlineAt);
     if (direct) return direct;

@@ -14,8 +14,9 @@ import {
   paginationLimitNotice,
 } from '@/mcp-server/tools/limit-policy.js';
 import {
+  AUTHOR_ID_RECOVERY,
   getOpenLibraryService,
-  normalizeAuthorId,
+  requestedAuthorId,
 } from '@/services/open-library/open-library-service.js';
 
 export const openlibraryGetAuthorWorks = tool('openlibrary_get_author_works', {
@@ -27,7 +28,7 @@ export const openlibraryGetAuthorWorks = tool('openlibrary_get_author_works', {
     author_id: z
       .string()
       .describe(
-        'Open Library Author ID (OL…A, e.g., "OL24638A"), in any case. A leading "/authors/" prefix is stripped if provided.',
+        'Open Library Author ID in any case (e.g., OL24638A), optionally with an "/authors/" prefix and a trailing slash. For names, use openlibrary_search_authors.',
       ),
     limit: paginationLimit(20).describe(
       `Max works to return; values above ${PAGE_CEILING} apply ${PAGE_CEILING} when limit clamping is enabled.`,
@@ -84,9 +85,16 @@ export const openlibraryGetAuthorWorks = tool('openlibrary_get_author_works', {
   },
   errors: [
     {
+      reason: 'invalid_author_id',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The supplied author_id is a name, another record type, or a malformed author ID.',
+      recovery: AUTHOR_ID_RECOVERY,
+      thrownBy: 'service',
+    },
+    {
       reason: 'not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'Author ID does not exist on Open Library, names a record that is not an author (a work or edition OLID), or redirects to no reachable author.',
+      when: 'The author ID is empty or resolves to no author, including after a redirect.',
       recovery:
         'Verify the OLID format (e.g., "OL24638A") or use openlibrary_search_authors to find the correct ID.',
     },
@@ -111,7 +119,7 @@ export const openlibraryGetAuthorWorks = tool('openlibrary_get_author_works', {
     // only the result and never sees the request, so the substitution is disclosed
     // here or not at all — and only when the IDs actually differ, since an
     // unconditional call would render an empty notice on every ordinary lookup.
-    const requested = normalizeAuthorId(input.author_id);
+    const requested = requestedAuthorId(input.author_id);
     const notice = composeNotices(
       // Open Library can report a `size` above the rows it serves (OL31353A: 271
       // reported, 270 served), so no exact last offset is claimed, and an empty

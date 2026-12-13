@@ -126,6 +126,7 @@ describe('openlibraryGetEditions format — empty title', () => {
       {
         edition_id: 'OL7353617M',
         title: '',
+        author_ids: [],
         publishers: [],
         languages: [],
         isbn_10: [],

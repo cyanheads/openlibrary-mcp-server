@@ -67,6 +67,7 @@ describe('openlibraryGetEditions — edge cases', () => {
         {
           edition_id: 'OL1M',
           title: 'A printing',
+          author_ids: [],
           publishers: [],
           languages: [],
           isbn_10: [],
@@ -93,6 +94,7 @@ describe('openlibraryGetEditions — edge cases', () => {
     const credited = {
       edition_id: 'OL7361482M',
       title: 'Anna Karenina',
+      author_ids: ['OL26783A'],
       subtitle: 'A *novel*',
       by_statement: 'Translated by Richard Pevear and Larissa Volokhonsky',
       contributors: [
@@ -112,6 +114,7 @@ describe('openlibraryGetEditions — edge cases', () => {
     const bare = {
       edition_id: 'OL1M',
       title: 'Bare',
+      author_ids: [],
       publishers: [],
       languages: [],
       isbn_10: [],
@@ -235,6 +238,7 @@ describe('openlibraryGetEditions — edge cases', () => {
     const edition = {
       edition_id: 'OL1M',
       title: 'A *title*\n# second',
+      author_ids: [],
       publish_date: '',
       publishers: ['A|B', ''],
       languages: ['eng', ''],
@@ -337,6 +341,7 @@ describe('openlibraryGetEditions — edge cases', () => {
         {
           edition_id: 'OL1M',
           title: 'Multi-lang Edition',
+          author_ids: [],
           publishers: ['Gallimard'],
           languages: ['fre', 'eng'],
           isbn_10: [],
@@ -359,6 +364,7 @@ describe('openlibraryGetEditions — edge cases', () => {
         {
           edition_id: 'OL1M',
           title: 'Minimal',
+          author_ids: [],
           publishers: [],
           languages: [],
           isbn_10: [],

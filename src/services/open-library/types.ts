@@ -91,6 +91,8 @@ export type EditionCredits = {
 export type EditionSummary = EditionCredits & {
   edition_id: string;
   title: string;
+  /** Only the edition's own usable author keys, in catalog order. */
+  author_ids: string[];
   publish_date?: string;
   physical_format?: string;
   edition_name?: string;

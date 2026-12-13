@@ -12,6 +12,7 @@ import { initOpenLibraryService } from '@/services/open-library/open-library-ser
 const MOCK_EDITION = {
   edition_id: 'OL7353617M',
   title: 'The Great Gatsby',
+  author_ids: ['OL24638A'],
   publish_date: '1953',
   publishers: ['Scribner'],
   languages: ['eng'],
@@ -99,6 +100,7 @@ describe('openlibraryGetEditions', () => {
     expect(text).toContain('42');
     expect(text).toContain('OL7353617M');
     expect(text).toContain('The Great Gatsby');
+    expect(text).toContain('**Author IDs:** OL24638A');
     expect(text).toContain('1953');
     expect(text).toContain('Scribner');
     expect(text).toContain('9780743273565');
@@ -113,6 +115,7 @@ describe('openlibraryGetEditions', () => {
         {
           edition_id: 'OL1M',
           title: 'Sparse Edition',
+          author_ids: [],
           publishers: [],
           languages: [],
           isbn_10: [],
@@ -125,6 +128,7 @@ describe('openlibraryGetEditions', () => {
       .text;
     expect(text).toContain('OL1M');
     expect(text).toContain('Sparse Edition');
+    expect(text).toContain('**Author IDs:** []');
     for (const label of ['Publisher', 'Language', 'ISBN-13', 'ISBN-10', 'Cover IDs']) {
       expect(text).toContain(`**${label}:** []`);
     }

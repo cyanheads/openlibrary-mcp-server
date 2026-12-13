@@ -38,6 +38,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
   description:
     'Full-text book search across Open Library works. Supports field filters (title, author, subject, publisher, ISBN, language) and returns work-level records with edition counts, cover IDs, and reading availability. Use query for general search or combine specific field filters; a search needs at least one of query, title, author, subject, publisher, or isbn with a non-blank value, and language and sort only narrow or order it. Results are work-level — drill into editions via openlibrary_get_editions.',
   annotations: { readOnlyHint: true, openWorldHint: true },
+  inputAliases: { q: 'query' },
   input: z.object({
     query: z
       .string()

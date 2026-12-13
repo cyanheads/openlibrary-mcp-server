@@ -3,7 +3,13 @@
  * @module tests/tools/openlibrary-search-books.tool.test
  */
 
-import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import {
+  createFetchMock,
+  createMockContext,
+  getEnrichment,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { openlibrarySearchBooks } from '@/mcp-server/tools/definitions/openlibrary-search-books.tool.js';
 import { initOpenLibraryService } from '@/services/open-library/open-library-service.js';
@@ -32,6 +38,93 @@ describe('openlibrarySearchBooks', () => {
   beforeEach(() => {
     initOpenLibraryService();
   });
+
+  it('advertises query as the only general search key', () => {
+    const schema = openlibrarySearchBooks.input['~standard'].jsonSchema.input({
+      target: 'draft-2020-12',
+    });
+    expect(schema.properties).toHaveProperty('query');
+    expect(schema.properties).not.toHaveProperty('q');
+  });
+
+  it('sends q and query to the same upstream search and returns identical results', async ({
+    onTestFinished,
+  }) => {
+    const http = createFetchMock([
+      {
+        match: (request) => new URL(request.url).pathname === '/search.json',
+        respond: Response.json({
+          numFound: 1,
+          start: 0,
+          docs: [{ key: '/works/OL45804W', title: 'The Great Gatsby' }],
+        }),
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const input = { q: 'gatsby', limit: 2 };
+    const aliased = await runToolContract(openlibrarySearchBooks, input);
+    initOpenLibraryService(); // Compare two cold requests, bypassing the page cache.
+    const canonical = await runToolContract(openlibrarySearchBooks, { query: 'gatsby', limit: 2 });
+
+    expect(http.calls).toHaveLength(2);
+    const urls = http.calls.map(({ request }) => request.url);
+    expect(urls[0]).toBe(urls[1]);
+    expect(new URL(urls[0]!).searchParams.getAll('q')).toEqual(['gatsby']);
+    expect(aliased.structuredContent).toMatchObject({ works: [{ work_id: 'OL45804W' }] });
+    expect(aliased.structuredContent).toEqual(canonical.structuredContent);
+    expect(aliased.content).toEqual(canonical.content);
+    expect(JSON.stringify(aliased.content)).toContain('OL45804W');
+  });
+
+  it.for([
+    [
+      { query: 'gatsby', other: 'title' },
+      JsonRpcErrorCode.InvalidParams,
+      'invalid_arguments',
+      'other',
+    ],
+    [
+      { q: ' ', limit: 2 },
+      JsonRpcErrorCode.ValidationError,
+      'no_search_criteria',
+      'Supply a non-blank query',
+    ],
+    [
+      { q: '*story', limit: 2 },
+      JsonRpcErrorCode.ValidationError,
+      'leading_wildcard',
+      'to the end of the term',
+    ],
+    [
+      { q: 'gatsby', query: 'gatsby', limit: 2 },
+      JsonRpcErrorCode.InvalidParams,
+      'invalid_arguments',
+      'q is an alias of query',
+    ],
+    [
+      { q: 'gatsby', query: 'dune', limit: 2 },
+      JsonRpcErrorCode.InvalidParams,
+      'invalid_arguments',
+      'q is an alias of query',
+    ],
+  ] as const)(
+    'rejects %j before a request',
+    async ([input, code, reason, hint], { onTestFinished }) => {
+      const http = createFetchMock([]);
+      http.install();
+      onTestFinished(() => http.restore());
+
+      const result = await runToolContract(openlibrarySearchBooks, input);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: { code, data: { reason, recovery: { hint: expect.stringContaining(hint) } } },
+      });
+      expect(JSON.stringify(result.content)).toContain(hint);
+      expect(http.calls).toHaveLength(0);
+    },
+  );
 
   it('returns empty works with notice enrichment when no results', async () => {
     const ctx = createMockContext({ errors: openlibrarySearchBooks.errors });

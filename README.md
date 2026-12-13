@@ -7,13 +7,13 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.4.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/openlibrary-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/openlibrary-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/openlibrary-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.4.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/openlibrary-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/openlibrary-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/openlibrary-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/openlibrary-mcp-server/releases/latest/download/openlibrary-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=openlibrary-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvb3BlbmxpYnJhcnktbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22openlibrary-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fopenlibrary-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/openlibrary-mcp-server/releases/latest/download/openlibrary-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22openlibrary-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fopenlibrary-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -33,7 +33,7 @@ Open Library's catalog of 20M+ books, editions, authors, and subjects, plus full
 |:---|:---|
 | `openlibrary_search_books` | Catalog search with field filters (title, author, subject, publisher, ISBN, language), a provider-selected edition, pagination, and optional live reading availability |
 | `openlibrary_get_work` | Fetch a work by Open Library Work ID (OL…W) — title, description, subjects, cover IDs, and author IDs |
-| `openlibrary_get_editions` | List editions of a work — publishers, languages, formats, ISBNs, print run details, and edition-level credits (subtitle, by-statement, translators and other contributors) |
+| `openlibrary_get_editions` | List editions of a work — publishers, languages, formats, ISBNs, print run details, and edition-level credits (author IDs, subtitle, by-statement, translators and other contributors) |
 | `openlibrary_get_edition` | Resolve up to 50 distinct identifiers per call by ISBN-10, ISBN-13, OCLC, LCCN, or Open Library Edition ID (OL…M), reporting misses and unprocessed identifiers |
 | `openlibrary_search_authors` | Search authors by name — returns Author IDs, birth/death dates, top works, and subject associations |
 | `openlibrary_get_author` | Fetch author detail by Open Library Author ID (OL…A) — bio, dates, photo IDs, and linked identifiers from Wikidata, VIAF, ISNI, Goodreads, and LibraryThing |
@@ -64,13 +64,14 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 ### `openlibrary_search_books` <sub>tool</sub>
 
 - Free-text query with Solr field prefixes (`title:`, `author:`, `subject:`, `publisher:`, `isbn:`, `language:`, plus `ia:<ia_identifier>`, `author_key:<author_id>`, `first_publish_year:[1900 TO 1950]`, `ebook_access:public`) or dedicated filter parameters; 1–1000 results per page (default 10), offset pagination
+- Use `query` for free text. The Open Library API spelling `q` also works. Sending both fails before any request, even when their values match
 - A search needs at least one non-blank `query`, `title`, `author`, `subject`, `publisher`, or `isbn`; blank criteria count as absent, and `language` or `sort` alone fails as `no_search_criteria` before any request
 - `sort`: `relevance` (default), `new`, `old`, `rating`, `editions`
 - `language` accepts a 3-letter MARC code, an ISO 639-2/T code (`deu`, `fra`, …) in any case, or a translatable 2-letter ISO code; a code that is neither a MARC code nor an Open Library language record fails as `unknown_language_code` rather than silently matching nothing. Chinese is indexed under both `chi` and `cmn`
 - `include_availability` adds live Internet Archive borrow/read status, off by default, at the cost of one additional search request per 100 returned works with an Internet Archive scan; flags Open Library leaves out are omitted rather than reported as `false`, and `availability: null` means none was returned for the work. A lookup that does not complete never fails the search: those works read `null` and the notice names them as unknown
 - Returns work-level records with edition counts, cover IDs, subjects, and Internet Archive identifiers
 - Optional `matching_edition` and `matching_edition_count` preserve the Search API's selected edition and matching count. The selected edition is provider-ranked; it does not prove that every unfielded search term matches that edition
-- A `*` wildcard goes at the end of a term (`story*`); a `query` term outside any field that begins with `*` (`*story`) fails as `leading_wildcard` before any request, since Open Library cannot search it and answers HTTP 500. Quoted phrases, fielded terms (`title:*story`, `subject:*story`), the `title` filter, and queries under three characters (which keep their 422 path to `invalid_search_query`) are sent unchanged
+- A `*` wildcard goes at the end of a term (`story*`); a `query` term outside any field that begins with `*` (`*story`) fails as `leading_wildcard` before any request. Expanding the term across all default fields can exceed Open Library’s search deadline. Quoted phrases, fielded terms (`title:*story`, `subject:*story`), the `title` filter, and queries under three characters (which keep their 422 path to `invalid_search_query`) are sent unchanged
 - `invalid_search_query` reports upstream HTTP 422 validation with recovery guidance
 
 ---
@@ -90,6 +91,7 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 - Same `work_id` validation as `openlibrary_get_work` — an ISBN resolves to its work through `openlibrary_get_edition` (`id_type: "isbn"`)
 - Returns ISBN-10/13, publishers, languages, page count, cover IDs, and edition OLIDs (OL…M), plus `physical_format`, `edition_name`, and the edition-level credits `subtitle`, `by_statement`, `contributors` (name and role), `contributions` (legacy credit strings), and `translated_from` (MARC language codes) when recorded, all verbatim
 - A merged work ID stays reachable — the editions of the canonical work come back under its ID in `work_id`, with an enrichment notice naming both IDs; a live work costs at most one request
+- `author_ids` lists the edition’s own author IDs in catalog order. An empty list means no usable IDs were recorded. For names and credits recovered from the parent work, use `openlibrary_get_edition`
 - `not_found` when the Work ID doesn't exist or its redirect chain reaches no work
 
 ---
@@ -116,10 +118,10 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 
 ### `openlibrary_get_author` <sub>tool</sub>
 
-- Fetch by Author ID (OL…A, in any case — it is upper-cased before the request); a leading `/authors/` prefix is stripped
+- Fetch by Author ID (`OL` + digits + `A`, any case), optionally prefixed with `/authors/`. For a name, use `openlibrary_search_authors` to find the ID first
 - Returns bio, birth/death dates, photo IDs, and linked identifiers (Wikidata, VIAF, ISNI, Goodreads, LibraryThing)
 - A merged author ID stays reachable — the response is the canonical record, and an enrichment notice names the canonical ID when it differs from the one requested
-- `not_found` when the Author ID doesn't exist, names a record that is not an author (a work or edition OLID), or its redirect chain reaches no author
+- `invalid_author_id` before any request for names, URLs, work IDs, edition IDs and other malformed values. `not_found` for empty IDs, missing records or redirects that reach no author
 
 ---
 
@@ -128,7 +130,7 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 - List works by Author ID (OL…A, in any case); 1–1000 per page (default 20), offset pagination, with the requested `offset` echoed in the output; an empty page with a positive total carries a past-end notice
 - Returns title, first-publish date, cover IDs, and Work ID (OL…W) per work; for an author's works ranked by edition count, use `openlibrary_search_books` with query `author_key:<author_id>` and sort `editions`
 - A merged author ID stays reachable — an enrichment notice names the canonical ID when it differs from the one requested
-- `not_found` when the Author ID doesn't exist, names a record that is not an author (a work or edition OLID), or its redirect chain reaches no author
+- The same ID checks as `openlibrary_get_author` apply. Find IDs from names with `openlibrary_search_authors`
 
 ---
 
@@ -173,8 +175,7 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 ### `openlibrary://authors/{author_id}` <sub>resource</sub>
 
 - Same fields as `openlibrary_get_author`, as injectable `application/json` context for a conversation about a specific author
-- An author-OLID-shaped `author_id` in any case is upper-cased before the request
-- `author_id` comes from `openlibrary_search_authors`; a merged ID resolves to the canonical author, whose ID the returned `author_id` carries, and an ID that is not an author (a work or edition OLID) is not found
+- Use an `author_id` from `openlibrary_search_authors`. The resource accepts either case and returns the canonical ID after a merge. Names, work IDs and edition IDs fail locally with `invalid_author_id`
 
 ## Features
 
@@ -242,8 +243,15 @@ For Docker or a source build, see [Running the server](#running-the-server).
 | `OPENLIBRARY_USER_AGENT` | User-Agent sent with all Open Library API requests. Include a contact email per community convention. | `openlibrary-mcp-server casey@caseyjhand.com` |
 | `OPENLIBRARY_CLAMP_LIMITS` | Clamp page limits to each page tool's ceiling (1,000 rows; 100 for `openlibrary_search_inside`) and process the first 50 distinct edition identifiers, returning the remainder. `false` restores strict input bounds of 100 rows and 50 raw identifiers. | `true` |
 | `OTEL_ENABLED` | Enable OpenTelemetry | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

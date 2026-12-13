@@ -4,7 +4,7 @@ description: Use with openlibrary_* tools when identifying a book from a passage
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -13,7 +13,7 @@ Use Open Library for book discovery, bibliographic metadata, author catalogs, an
 
 ## Identifiers
 
-Book search, subject browsing, and author catalogs yield work IDs. Edition lists yield edition IDs for detailed lookup; identifier lookup can return a parent work ID when the catalog records one. Author search and work records yield author IDs; author details yield photo IDs and external authority identifiers. Keep those external identifiers separate from Open Library IDs.
+Book search, subject browsing, and author catalogs yield work IDs. Edition lists yield edition IDs for detailed lookup; identifier lookup can return a parent work ID when the catalog records one. Author search, work records and edition lists yield author IDs. Author details yield photo IDs and external authority identifiers. Keep those external identifiers separate from Open Library IDs.
 
 Passage search yields Internet Archive item identifiers, also found among a catalog search result's IA identifiers, and a catalog search with query `ia:<ia_identifier>` returns the work holding that scan. An IA item identifies a scan, not an Open Library work or edition. Cover IDs come from book records; photo IDs come from author records.
 
@@ -22,7 +22,7 @@ Passage search yields Internet Archive item identifiers, also found among a cata
 - Verify the edition before asserting a particular translation, publisher, date, format, or printing. Work-level search matches establish a candidate work; they do not establish that one edition satisfies every requested condition. Missing edition metadata remains unknown.
 - Check unresolved identifiers and author-recovery notices before calling a bibliography complete. A credit recovered from the parent work does not establish an edition-specific translator, editor, or other contributor; an edition's own `contributors` and `contributions` do, and `contributions` can name people `contributors` omits, so read both. An empty author list accompanied by a recovery notice is incomplete evidence.
 - A search needs a non-blank query, title, author, subject, publisher, or isbn; blank criteria count as absent, and a language or sort alone searches nothing. Supply a real criterion rather than reading the refusal as no matches.
-- Put a `*` wildcard at the end of a term (`story*`); a query term outside any field that begins with `*` is refused before any request, so move the `*` rather than reading the refusal as no matches.
+- Put a `*` wildcard at the end of a term (`story*`). An unquoted, unfielded term like `*story` fails locally with `leading_wildcard`. Move the `*` and retry. A nonblank query shorter than three characters reaches Open Library and can fail with `invalid_search_query`.
 - When every identifier in an `openlibrary_get_edition` batch comes back `not_found`, retry the call once before treating them as absent: Open Library answers a failure of its batch lookup exactly as it answers a miss.
 - Request live availability before answering whether a copy can be read or borrowed now. Missing flags, absent availability, and an availability error are unknowns. An IA item or reading URL alone does not prove unrestricted access.
 - Compare the total with the returned page and its offset before treating an empty page as no matches. A timeout or upstream failure says nothing about whether a book or passage exists. Even a genuine zero-match result establishes only that the current query found nothing in this index.
@@ -47,7 +47,7 @@ Group edition identifiers by type and resolve each group with openlibrary_get_ed
 
 ### Explore an author's catalog
 
-Disambiguate people using biographical details and representative works before attributing a catalog to a person. Follow the selected author's works into work detail or editions as the question requires. When browsing by subject, change word form, use a synonym, or broaden the term after zero results: the subject tool normalizes case and spacing, so changing only those repeats the same lookup.
+Resolve names with `openlibrary_search_authors`. Disambiguate people using biographical details and representative works before attributing a catalog to a person. Follow the selected author's works into work detail or editions as the question requires. To check an attribution, compare each edition's `author_ids` with the work's. An empty list leaves the edition's authorship unknown, even if a detailed lookup recovers credits from the parent work. When browsing by subject, change word form, use a synonym, or broaden the term after zero results: the subject tool normalizes case and spacing, so changing only those repeats the same lookup.
 
 ### Identify a remembered passage
 

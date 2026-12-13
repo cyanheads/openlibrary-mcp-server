@@ -2,9 +2,8 @@
  * @fileoverview Search-criterion policy for Open Library's search endpoints. Upstream answers a
  * whitespace-only search value with HTTP 500, and an empty one with a zero-match page, so a blank
  * value is treated as absent and a search left without any criterion is refused before a request.
- * A works-search query term that begins with `*` and reaches upstream under no field also draws an
- * HTTP 500 — searched across every default field, its expansion outruns upstream's ~10 s search
- * deadline on every attempt — so such a term is found here and refused before a request too.
+ * Refuse unfielded leading wildcards locally because expanding them across every default field
+ * can exhaust the upstream search deadline.
  * @module services/open-library/search-criteria
  */
 
@@ -42,10 +41,9 @@ export function bookSearchCriteria(
 
 /**
  * The first term of a works-search `query`, as written, that begins with `*` and another character
- * and reaches Open Library under no field, where it answers HTTP 500, or `undefined` when there is
- * none. A term under a field (`title:*story`, `subject:*story`) is sent: one field's expansion can
- * finish inside upstream's deadline, so it answers 200 as often as 500, and a retry often finds it
- * warm. The `title` filter is such a fielded search, and the other criteria and a lone `*` reach
+ * and reaches Open Library under no field, or `undefined` when there is none. A term under a field
+ * (`title:*story`, `subject:*story`) can finish inside the upstream deadline, so send it through.
+ * The `title` filter is such a fielded search, and the other criteria and a lone `*` reach
  * upstream fine, so only the `query` is read. A query shorter than three characters is sent too:
  * upstream refuses it with HTTP 422 before reading it, which `invalid_search_query` reports.
  *

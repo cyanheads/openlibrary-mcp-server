@@ -1,6 +1,6 @@
 # openlibrary-mcp-server - Directory Structure
 
-Generated on: 2026-11-28 05:34:30
+Generated on: 2026-12-13 20:52:28
 
 ```text
 openlibrary-mcp-server/
@@ -240,6 +240,7 @@ openlibrary-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

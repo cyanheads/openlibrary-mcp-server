@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.3](changelog/0.4.x/0.4.3.md) — 2026-12-13
+
+Edition lists now show each edition’s own author IDs. Author lookups distinguish invalid input from missing records.
+
 ## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-11-27
 
 Complete Open Library answers are cached in process, a leading-wildcard book search fails before any request instead of retrying a 500, and openlibrary_get_edition accepts id and id_value and looks up each parent work and author once per batch.

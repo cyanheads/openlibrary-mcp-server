@@ -1,7 +1,8 @@
 /**
  * @fileoverview Search-criterion policy for Open Library's search endpoints. Upstream answers a
  * whitespace-only search value with HTTP 500, and an empty one with a zero-match page, so a blank
- * value is treated as absent and a search left without any criterion is refused before a request.
+ * value is treated as absent. The handler rejects an ISBN reduced to blank by hyphen removal.
+ * Other symbol-only filters may still match catalog records, so they are sent with a warning.
  * Refuse unfielded leading wildcards locally because expanding them across every default field
  * can exhaust the upstream search deadline.
  * @module services/open-library/search-criteria
@@ -14,6 +15,19 @@
 const BOOK_SEARCH_CRITERIA = ['query', 'title', 'author', 'subject', 'publisher', 'isbn'] as const;
 
 export type BookSearchCriterion = (typeof BOOK_SEARCH_CRITERIA)[number];
+
+/** Normalize the request key, keeping the facet value separate for validation. */
+export function splitSubject(subject: string): { prefix: string; value: string } {
+  const lowered = subject.trim().toLowerCase();
+  const prefix = ['place:', 'person:', 'time:'].find((p) => lowered.startsWith(p)) ?? '';
+  // A space after the colon would otherwise add an underscore to the facet.
+  return { prefix, value: lowered.slice(prefix.length).trimStart().replace(/\s+/g, '_') };
+}
+
+/** Open Library's normalize_subject_name strips these characters when matching the facet. */
+export function hasSubjectValue(subject: string): boolean {
+  return /[^;/?:@&=+$,<>#%"{}|\\^[\]`]/.test(splitSubject(subject).value);
+}
 
 /** True when a search value holds nothing but whitespace. */
 export function isBlank(value: string): boolean {
@@ -37,6 +51,27 @@ export function bookSearchCriteria(
       criteria[field] = value;
   }
   return criteria;
+}
+
+/** The index can ignore symbols, but some are searchable. Keep those filters intact. */
+export function filterWarnings(criteria: ReturnType<typeof bookSearchCriteria>): string[] {
+  const warnings: string[] = [];
+  const symbols = Object.entries(criteria)
+    .filter(
+      ([field, value]) => field !== 'query' && field !== 'isbn' && !/[\p{L}\p{N}*]/u.test(value),
+    )
+    .map(([field]) => field);
+  if (symbols.length) {
+    warnings.push(
+      `Open Library may ignore ${symbols.join(', ')}. Add a letter or number to each symbol-only filter to narrow the search.`,
+    );
+  }
+  if (criteria.isbn !== undefined && !isIsbnShaped(criteria.isbn)) {
+    warnings.push(
+      'The isbn filter does not look like a 10- or 13-digit ISBN. Check the value before relying on these matches.',
+    );
+  }
+  return warnings;
 }
 
 /**

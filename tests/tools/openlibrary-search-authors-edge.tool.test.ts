@@ -48,7 +48,7 @@ describe('openlibrarySearchAuthors — blank query', () => {
     const log = vi.spyOn(ctx.log, 'notice');
     await expect(
       openlibrarySearchAuthors.handler(
-        openlibrarySearchAuthors.input.parse({ query: '   ', limit: 1500 }),
+        openlibrarySearchAuthors.input.parse({ query: '   ', limit: 2501 }),
         ctx,
       ),
     ).rejects.toMatchObject({
@@ -111,7 +111,9 @@ describe('openlibrarySearchAuthors — edge cases and security', () => {
   });
 
   it('accepts a limit above the page ceiling for clamping', () => {
-    expect(openlibrarySearchAuthors.input.parse({ query: 'tolkien', limit: 101 }).limit).toBe(101);
+    expect(openlibrarySearchAuthors.input.parse({ query: 'tolkien', limit: 2501 }).limit).toBe(
+      2501,
+    );
   });
 
   it('rejects negative offset', () => {

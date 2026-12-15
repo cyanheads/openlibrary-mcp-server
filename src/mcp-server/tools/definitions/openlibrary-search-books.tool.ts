@@ -7,19 +7,22 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { NO_TITLE } from '@/mcp-server/tools/heading-placeholders.js';
+import { formatIndexIdentity, indexIdentityFields } from '@/mcp-server/tools/index-identity.js';
 import {
   applyPaginationLimit,
   composeNotices,
+  emptyPageNotice,
   PAGE_CEILING,
   paginationLimit,
   paginationLimitNotice,
-  pastEndNotice,
 } from '@/mcp-server/tools/limit-policy.js';
 import { normalizeLanguageCode } from '@/services/open-library/language-codes.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
 import {
   bookSearchCriteria,
+  filterWarnings,
   findLeadingWildcard,
+  isBlank,
 } from '@/services/open-library/search-criteria.js';
 
 /** Text label for each availability flag, in the order `format()` renders them. */
@@ -31,12 +34,13 @@ const AVAILABILITY_FLAG_LABELS = [
   ['is_lendable', 'Lend'],
   ['is_previewable', 'Preview'],
   ['is_restricted', 'Restricted'],
+  ['is_printdisabled', 'Print disabled'],
 ] as const;
 
 export const openlibrarySearchBooks = tool('openlibrary_search_books', {
   title: 'Search Books',
   description:
-    'Full-text book search across Open Library works. Supports field filters (title, author, subject, publisher, ISBN, language) and returns work-level records with edition counts, cover IDs, and reading availability. Use query for general search or combine specific field filters; a search needs at least one of query, title, author, subject, publisher, or isbn with a non-blank value, and language and sort only narrow or order it. Results are work-level — drill into editions via openlibrary_get_editions.',
+    'Full-text book search across Open Library works. Supports field filters (title, author, subject, publisher, ISBN, language) and returns work-level records with edition counts, cover IDs, and reading availability. Use query for general search or combine specific field filters; a search needs at least one of query, title, author, subject, publisher, or isbn with a non-blank value, and language and sort only narrow or order it. Use openlibrary_get_editions for work IDs. A standalone edition carries edition_id for openlibrary_get_edition instead.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { q: 'query' },
   input: z.object({
@@ -44,7 +48,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .string()
       .optional()
       .describe(
-        'Full-text search query. Supports Solr field prefixes: title:, author:, subject:, publisher:, isbn:, language: (MARC codes), plus ia:<ia_identifier> (the work holding an Internet Archive scan, with that scan\'s edition in matching_edition), author_key:<author_id> (one author\'s works; pair with sort "editions" to rank them), first_publish_year:[1900 TO 1950] (an era), and ebook_access:public (freely readable). A * wildcard goes at the end of a term (story*): a term that begins with * (*story) is refused before any request unless it sits in a quoted phrase or under a field (subject:*story). Omit, or leave blank, to search by title, author, subject, publisher, or isbn instead.',
+        'Full-text search query. Supports Solr field prefixes: title:, author:, subject:, publisher:, isbn:, language: (MARC codes), plus key:("/works/<work_id>") (exact index key, pair with include_availability for a live scan check), ia:<ia_identifier> (the work holding an Internet Archive scan, with that scan\'s edition in matching_edition), author_key:<author_id> (one author\'s works; pair with sort "editions" to rank them), first_publish_year:[1900 TO 1950] (an era), and ebook_access:public (freely readable). A * wildcard goes at the end of a term (story*): a term that begins with * (*story) is refused before any request unless it sits in a quoted phrase or under a field (subject:*story). Omit, or leave blank, to search by title, author, subject, publisher, or isbn instead.',
       ),
     title: z
       .string()
@@ -62,7 +66,9 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
     isbn: z
       .string()
       .optional()
-      .describe('Find works that have editions with this ISBN (10 or 13 digits, hyphens ignored).'),
+      .describe(
+        'Find works that have editions with this ISBN (10 or 13 digits, hyphens ignored). An ISBN-10 may end in X. A value containing only hyphens and whitespace is rejected unless blank. Other unusual values are searched with a warning.',
+      ),
     language: z
       .string()
       .regex(/^[A-Za-z]{2,3}$/)
@@ -74,7 +80,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .enum(['relevance', 'new', 'old', 'rating', 'editions'])
       .default('relevance')
       .describe(
-        'Sort order. "relevance" uses Solr scoring. "new"/"old" sort by first publish year. "rating" by average community rating. "editions" by edition count.',
+        'Sort order. "relevance" uses Solr scoring. "new"/"old" sort by first publish year. "rating" uses Open Library’s descending ranking score (ratings_sortable), which accounts for the number and distribution of ratings and can differ in order from ratings_average. "editions" sorts by edition count.',
       ),
     limit: paginationLimit(10).describe(
       `Max results to return; values above ${PAGE_CEILING} apply ${PAGE_CEILING} when limit clamping is enabled. Higher values increase response size; prefer 10–20 for exploration.`,
@@ -84,7 +90,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .boolean()
       .default(false)
       .describe(
-        'Include live reading availability from Internet Archive (borrow/read status). Costs one additional search request per 100 returned works with an Internet Archive scan. Use when the user needs to know if they can read the book online.',
+        'Include live reading availability for one Internet Archive scan per work. Costs one additional search request per 100 returned works with an Internet Archive scan, before retries. Use when the user needs to know if they can read the book online.',
       ),
   }),
   output: z.object({
@@ -94,11 +100,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .array(
         z
           .object({
-            work_id: z
-              .string()
-              .describe(
-                'Open Library Work ID (OL…W). Use for openlibrary_get_work or openlibrary_get_editions.',
-              ),
+            ...indexIdentityFields,
             title: z.string().describe('Work title.'),
             author_names: z.array(z.string()).describe('Author display names.'),
             author_ids: z
@@ -158,47 +160,70 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
               .describe('True when a full-text version exists on Internet Archive.'),
             ratings_average: z
               .number()
+              .min(1)
+              .max(5)
               .optional()
-              .describe('Average community rating (1–5). Absent when no ratings exist.'),
+              .describe('Average community rating (1–5). Absent when unrated or unavailable.'),
+            ratings_count: z
+              .int()
+              .nonnegative()
+              .optional()
+              .describe('Number of community ratings. Zero means unrated. Absent when unknown.'),
             availability: z
               .object({
                 status: z
                   .string()
                   .describe(
-                    'Availability status from Internet Archive, e.g. "open" (freely readable), "borrow_available", "borrow_unavailable", "private", or "error" (the lending lookup failed, so no flags accompany it). "unknown" when Open Library sent no status.',
+                    'Availability status for the checked Internet Archive scan, e.g. "open" (freely readable), "borrow_available", "borrow_unavailable", "private", or "error" (the lending lookup failed, so no flags accompany it). "unknown" when Open Library sent no usable status.',
+                  ),
+                ia_identifier: z
+                  .string()
+                  .optional()
+                  .describe(
+                    'Internet Archive identifier of the scan checked, including a failed check. The scan can differ from the selected edition.',
+                  ),
+                is_printdisabled: z
+                  .boolean()
+                  .optional()
+                  .describe(
+                    'Whether Internet Archive marks this scan for print-disabled access. Absent when not reported.',
                   ),
                 available_to_browse: z
                   .boolean()
                   .optional()
                   .describe(
-                    'True when the book can be browsed for free. Absent when not reported.',
+                    'True when this scan can be browsed for free. Absent when not reported.',
                   ),
                 available_to_borrow: z
                   .boolean()
                   .optional()
-                  .describe('True when the book can be borrowed. Absent when not reported.'),
+                  .describe('True when this scan can be borrowed. Absent when not reported.'),
                 available_to_waitlist: z
                   .boolean()
                   .optional()
-                  .describe('True when a waitlist is available. Absent when not reported.'),
+                  .describe(
+                    'True when a waitlist is available for this scan. Absent when not reported.',
+                  ),
                 is_readable: z
                   .boolean()
                   .optional()
                   .describe(
-                    'True when the book is freely readable online. Absent when not reported.',
+                    'True when this scan is freely readable online. Absent when not reported.',
                   ),
                 is_lendable: z
                   .boolean()
                   .optional()
-                  .describe('True when the book can be lent. Absent when not reported.'),
+                  .describe('True when this scan can be lent. Absent when not reported.'),
                 is_previewable: z
                   .boolean()
                   .optional()
-                  .describe('True when a limited preview is available. Absent when not reported.'),
+                  .describe('True when this scan has a limited preview. Absent when not reported.'),
                 is_restricted: z
                   .boolean()
                   .optional()
-                  .describe('True when access is restricted. Absent when not reported.'),
+                  .describe(
+                    'True when access to this scan is restricted. Absent when not reported.',
+                  ),
                 openlibrary_edition: z
                   .string()
                   .optional()
@@ -209,7 +234,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
               .nullable()
               .optional()
               .describe(
-                'Live reading availability from Internet Archive, present when include_availability is true. Open Library leaves flags out for some works — an absent flag is unknown, not false. Null means no availability was returned for the work: always so without an Internet Archive item, and sometimes so for a work that has one. When the availability lookup does not complete, its works are null too and the notice names them as unknown.',
+                'Live availability for one Internet Archive scan when include_availability is true. Other scans can differ. Open Library leaves flags out for some works — an absent flag is unknown, not false. Null means no availability was returned for the work: always so without an Internet Archive item, and sometimes so for a work that has one. When the lookup fails or omits requested records, their availability is null and the notice names them as unknown.',
               ),
             ia_identifiers: z
               .array(z.string())
@@ -220,6 +245,12 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .describe('Matching works, up to limit.'),
   }),
   errors: [
+    {
+      reason: 'unsearchable_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The isbn filter contains only hyphens and whitespace, leaving nothing to search after hyphens are removed.',
+      recovery: 'Supply an ISBN or omit isbn to search without that filter.',
+    },
     {
       reason: 'no_search_criteria',
       code: JsonRpcErrorCode.ValidationError,
@@ -272,12 +303,15 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       .string()
       .optional()
       .describe(
-        `Guidance when the page is empty, a requested page limit was reduced to ${PAGE_CEILING}, or availability is unknown for some works. Absent when none applies.`,
+        `Guidance when Open Library may ignore a symbol-only filter, an ISBN has an unusual format, the page is empty, a requested page limit was reduced to ${PAGE_CEILING}, or availability is unknown for some works. Absent when none applies.`,
       ),
   },
 
   async handler(input, ctx) {
     const criteria = bookSearchCriteria(input);
+    if (input.isbn !== undefined && criteria.isbn === undefined && !isBlank(input.isbn)) {
+      throw ctx.fail('unsearchable_filter');
+    }
     if (Object.keys(criteria).length === 0) {
       throw ctx.fail(
         'no_search_criteria',
@@ -338,7 +372,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
     if (result.works.length === 0) {
       if (result.total > 0) {
         notice = composeNotices(
-          pastEndNotice(
+          emptyPageNotice(
             result.offset,
             result.total,
             `${result.total} works matched`,
@@ -355,7 +389,8 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       }
     }
 
-    if (notice) ctx.enrich.notice(notice);
+    const combined = composeNotices(notice, ...filterWarnings(criteria));
+    if (combined) ctx.enrich.notice(combined);
 
     return { total: result.total, offset: result.offset, works: result.works };
   },
@@ -374,7 +409,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
           : `## ${work.title ? escapeMarkdownInline(work.title) : NO_TITLE}`,
       );
       if (work.title === '') lines.push('**Title:** ""');
-      lines.push(`**Work ID:** ${escapeMarkdownInline(work.work_id)}`);
+      lines.push(formatIndexIdentity(work));
       if (work.matching_edition_count !== undefined)
         lines.push(`**Matching editions (provider count):** ${work.matching_edition_count}`);
       if (work.matching_edition) {
@@ -403,6 +438,7 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
       meta.push(`E-book: ${work.ebook_access}`);
       meta.push(`Has full text: ${work.has_fulltext}`);
       if (work.ratings_average != null) meta.push(`Rating: ${work.ratings_average}`);
+      if (work.ratings_count !== undefined) meta.push(`Ratings: ${work.ratings_count}`);
       lines.push(meta.join(' | '));
       if (work.cover_id != null) lines.push(`**Cover ID:** ${work.cover_id}`);
       if (work.subjects !== undefined) {
@@ -422,6 +458,8 @@ export const openlibrarySearchBooks = tool('openlibrary_search_books', {
         }
         if (av.openlibrary_edition !== undefined)
           avParts.push(`Edition: ${escapeMarkdownInline(av.openlibrary_edition)}`);
+        if (av.ia_identifier !== undefined)
+          avParts.push(`IA: ${escapeMarkdownInline(av.ia_identifier)}`);
         lines.push(`**Availability:** ${avParts.join(' | ')}`);
       } else if (work.availability === null) {
         lines.push('**Availability:** No availability returned by Open Library.');

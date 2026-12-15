@@ -7,15 +7,17 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { NO_TITLE } from '@/mcp-server/tools/heading-placeholders.js';
+import { formatIndexIdentity, indexIdentityFields } from '@/mcp-server/tools/index-identity.js';
 import {
   applyPaginationLimit,
   composeNotices,
+  emptyPageNotice,
   PAGE_CEILING,
   paginationLimit,
   paginationLimitNotice,
-  pastEndNotice,
 } from '@/mcp-server/tools/limit-policy.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
+import { hasSubjectValue } from '@/services/open-library/search-criteria.js';
 
 export const openlibraryGetSubject = tool('openlibrary_get_subject', {
   title: 'Get Subject',
@@ -34,7 +36,9 @@ export const openlibraryGetSubject = tool('openlibrary_get_subject', {
     offset: z.number().int().min(0).default(0).describe('Zero-based offset for pagination.'),
   }),
   output: z.object({
-    subject_name: z.string().describe('Canonical subject name as stored on Open Library.'),
+    subject_name: z
+      .string()
+      .describe('Requested subject echoed in normalized form by Open Library.'),
     subject_key: z.string().describe('Normalized subject key (lowercase, underscores).'),
     subject_type: z
       .string()
@@ -52,7 +56,35 @@ export const openlibraryGetSubject = tool('openlibrary_get_subject', {
       .array(
         z
           .object({
-            work_id: z.string().describe('Open Library Work ID (OL…W).'),
+            ...indexIdentityFields,
+            first_publish_year: z
+              .number()
+              .optional()
+              .describe('First publication year of the work, independent of any award date.'),
+            has_fulltext: z
+              .boolean()
+              .optional()
+              .describe(
+                'Whether the catalog lists full text. Current borrowing requires a live availability check.',
+              ),
+            public_scan: z
+              .boolean()
+              .optional()
+              .describe(
+                'Whether the catalog marks a scan public. For current access call openlibrary_search_books with query key:("/works/<work_id>") and include_availability: true.',
+              ),
+            ia_identifier: z
+              .string()
+              .optional()
+              .describe(
+                'Internet Archive item listed for the work. Search openlibrary_search_books with query ia:<ia_identifier> for its edition.',
+              ),
+            lending_edition: z
+              .string()
+              .optional()
+              .describe(
+                'Edition listed for lending in the catalog. Pass to openlibrary_get_edition with id_type "olid".',
+              ),
             title: z.string().describe('Work title.'),
             author_names: z.array(z.string()).describe('Author display names.'),
             edition_count: z.number().describe('Total editions for this work.'),
@@ -76,7 +108,7 @@ export const openlibraryGetSubject = tool('openlibrary_get_subject', {
       .string()
       .optional()
       .describe(
-        `Recovery guidance when work_count is 0 or the offset is at or past work_count, composed with requested/applied page limits and next offset when the limit was reduced to ${PAGE_CEILING}. Absent when none applies.`,
+        `Guidance for an empty page or a limit reduced to ${PAGE_CEILING}, including the next offset when the page advances and more works remain. Absent when none applies.`,
       ),
   },
 
@@ -84,14 +116,22 @@ export const openlibraryGetSubject = tool('openlibrary_get_subject', {
     {
       reason: 'invalid_subject',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The subject is empty after trimming whitespace.',
-      recovery: 'Supply a nonblank subject name such as science fiction and retry.',
+      when: 'The subject name or the value after place:, person:, or time: is empty after Open Library normalization.',
+      recovery:
+        'Supply a subject name such as science fiction or a qualified value such as place:London.',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'Open Library returned a subject page without a valid count or list of matching works.',
+      recovery: 'Wait a few seconds and retry the same subject to obtain a complete page.',
+      thrownBy: 'service',
     },
   ],
 
   async handler(input, ctx) {
-    if (!input.subject.trim()) {
-      throw ctx.fail('invalid_subject', 'Supply a subject name containing more than whitespace.');
+    if (!hasSubjectValue(input.subject)) {
+      throw ctx.fail('invalid_subject');
     }
     ctx.log.info('Fetching subject', {
       subject: input.subject,
@@ -107,8 +147,8 @@ export const openlibraryGetSubject = tool('openlibrary_get_subject', {
     const notice = composeNotices(
       result.work_count === 0
         ? `No works found for subject "${escapeMarkdownInline(input.subject)}". Case and spacing are normalized before lookup, so re-sending the same words in a different case returns this same result — try a different word form (singular/plural), a synonym, or a broader term instead.`
-        : input.offset >= result.work_count
-          ? pastEndNotice(
+        : result.works.length === 0
+          ? emptyPageNotice(
               input.offset,
               result.work_count,
               `${result.work_count} works carry the subject "${escapeMarkdownInline(result.subject_name)}"`,
@@ -152,12 +192,22 @@ export const openlibraryGetSubject = tool('openlibrary_get_subject', {
           : `### ${work.title ? escapeMarkdownInline(work.title) : NO_TITLE}`,
       );
       if (work.title === '') lines.push('**Title:** ""');
-      lines.push(`**Work ID:** ${escapeMarkdownInline(work.work_id)}`);
+      lines.push(formatIndexIdentity(work));
       lines.push(
         `**Authors:** ${work.author_names.length ? work.author_names.map(escapeMarkdownInline).join(', ') : '[]'}`,
       );
       lines.push(`**Editions:** ${work.edition_count}`);
       if (work.cover_id != null) lines.push(`**Cover ID:** ${work.cover_id}`);
+      const catalog = [];
+      if (work.first_publish_year !== undefined)
+        catalog.push(`First published: ${work.first_publish_year}`);
+      if (work.has_fulltext !== undefined) catalog.push(`Has full text: ${work.has_fulltext}`);
+      if (work.public_scan !== undefined) catalog.push(`Public scan: ${work.public_scan}`);
+      if (work.ia_identifier !== undefined)
+        catalog.push(`IA: ${escapeMarkdownInline(work.ia_identifier)}`);
+      if (work.lending_edition !== undefined)
+        catalog.push(`Lending edition: ${escapeMarkdownInline(work.lending_edition)}`);
+      if (catalog.length) lines.push(`**Catalog:** ${catalog.join(' | ')}`);
     }
 
     return [{ type: 'text', text: lines.join('\n') }];

@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { appendRecordMetadata, recordMetadata } from '@/mcp-server/record-metadata.js';
 import {
   AUTHOR_ID_RECOVERY,
   getOpenLibraryService,
@@ -25,6 +26,7 @@ export const openlibraryGetAuthor = tool('openlibrary_get_author', {
       ),
   }),
   output: z.object({
+    ...recordMetadata.shape,
     author_id: z.string().describe('Canonical Open Library Author ID (OL…A).'),
     name: z.string().describe('Primary author name.'),
     personal_name: z
@@ -102,6 +104,7 @@ export const openlibraryGetAuthor = tool('openlibrary_get_author', {
     lines.push('## Author');
     lines.push(`**Name:** ${literal(result.name)}`);
     lines.push(`**Author ID:** ${literal(result.author_id)}`);
+    appendRecordMetadata(lines, result);
     if (result.personal_name !== undefined)
       lines.push(`**Personal name:** ${literal(result.personal_name)}`);
     if (result.fuller_name !== undefined)

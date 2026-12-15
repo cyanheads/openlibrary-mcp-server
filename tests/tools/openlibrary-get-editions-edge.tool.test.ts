@@ -167,7 +167,7 @@ describe('openlibraryGetEditions — edge cases', () => {
     expect(openlibraryGetEditions.input.parse({ work_id: 'OL45804W', limit: 101 }).limit).toBe(101);
   });
 
-  it('clamps one page while retaining merged-ID notice and the actual next offset', async () => {
+  it('retains merged-ID and clamp notices without looping on an empty page', async () => {
     const svc = (
       await import('@/services/open-library/open-library-service.js')
     ).getOpenLibraryService();
@@ -189,9 +189,9 @@ describe('openlibraryGetEditions — edge cases', () => {
     expect(result.structuredContent).toMatchObject({
       notice: expect.not.stringContaining('past the end'),
     });
-    expect(contentText(result)).toContain(
-      'Requested limit 1001; applied limit 1000. Next offset: 999.',
-    );
+    expect(contentText(result)).toContain('Requested limit 1001; applied limit 1000.');
+    expect(contentText(result)).toContain('Retry the same page.');
+    expect(contentText(result)).not.toContain('Next offset');
   });
 
   it('applies a limit at the 1000 ceiling with no clamp notice', async () => {
@@ -200,7 +200,7 @@ describe('openlibraryGetEditions — edge cases', () => {
     ).getOpenLibraryService();
     const spy = vi
       .spyOn(svc, 'getEditions')
-      .mockResolvedValue({ total: 6116, work_id: 'OL17732W', editions: [] });
+      .mockResolvedValue({ total: 0, work_id: 'OL17732W', editions: [] });
     const result = await runToolContract(openlibraryGetEditions, {
       work_id: 'OL17732W',
       limit: 1000,

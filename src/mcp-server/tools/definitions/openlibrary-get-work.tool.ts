@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { appendRecordMetadata, recordMetadata } from '@/mcp-server/record-metadata.js';
 import { NO_TITLE } from '@/mcp-server/tools/heading-placeholders.js';
 import { WORK_ID_MESSAGE, WORK_ID_PATTERN } from '@/mcp-server/tools/work-id.js';
 import {
@@ -63,10 +64,7 @@ export const openlibraryGetWork = tool('openlibrary_get_work', {
       .string()
       .optional()
       .describe('ISO 8601 creation timestamp. Absent when not available.'),
-    last_modified: z
-      .string()
-      .optional()
-      .describe('ISO 8601 last-modified timestamp. Absent when not available.'),
+    ...recordMetadata.shape,
   }),
   errors: [
     {
@@ -138,8 +136,7 @@ export const openlibraryGetWork = tool('openlibrary_get_work', {
     );
     if (result.created !== undefined)
       lines.push(`**Created:** ${escapeMarkdownInline(result.created)}`);
-    if (result.last_modified !== undefined)
-      lines.push(`**Last modified:** ${escapeMarkdownInline(result.last_modified)}`);
+    appendRecordMetadata(lines, result);
     return [{ type: 'text', text: lines.join('\n') }];
   },
 });

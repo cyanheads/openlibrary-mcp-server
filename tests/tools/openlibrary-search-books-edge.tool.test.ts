@@ -260,6 +260,7 @@ describe('openlibrarySearchBooks — edge cases and security', () => {
       'isbn:',
       'language:',
       'ia:',
+      'key:("/works/<work_id>")',
       'author_key:',
       'first_publish_year:[1900 TO 1950]',
       'ebook_access:public',
@@ -620,7 +621,7 @@ describe('openlibrarySearchBooks — blank criteria', () => {
     {},
     { query: '' },
     { query: '   ' },
-    { isbn: ' - ' },
+    { isbn: '  ' },
     { language: 'ger' },
     { sort: 'new' },
   ] as const)(
@@ -655,6 +656,61 @@ describe('openlibrarySearchBooks — blank criteria', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it.each([{ isbn: ' - ' }, { title: 'Dune', isbn: '-\t- ', limit: 1001 }])(
+    'rejects a hyphen-only ISBN before sending %j',
+    async (input) => {
+      const result = await runToolContract(openlibrarySearchBooks, input);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'unsearchable_filter',
+            recovery: { hint: expect.stringContaining('omit isbn') },
+          },
+        },
+      });
+      expect(contentText(result)).toContain('omit isbn');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, 2])('keeps filter warnings on an empty page with total %i', async (total) => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ numFound: total, start: 2, docs: [] }));
+    const result = await runToolContract(openlibrarySearchBooks, {
+      title: '😀',
+      author: '!!!',
+      subject: '???',
+      publisher: '!!!',
+      isbn: '123',
+      offset: 2,
+      limit: 1001,
+    });
+    for (const part of [
+      'may ignore title, author, subject, publisher',
+      '10- or 13-digit ISBN',
+      'applied limit 1000',
+      total ? 'past the end' : 'No works matched',
+    ]) {
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(part) });
+      expect(contentText(result)).toContain(part);
+    }
+  });
+
+  it.each(['978 0 441 47812 5', 'ISBN 0441478123', '978-0-441-47812-5', '080442957x'])(
+    'sends ordinary search filters without warning for %s',
+    async (isbn) => {
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ numFound: 1, start: 0, docs: [{ key: '/works/OL1W' }] }),
+      );
+      const input = { q: '???', title: 'C++', author: '李', publisher: '1984', subject: '*', isbn };
+      const result = await runToolContract(openlibrarySearchBooks, input);
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(sentParams().get('q')).toBe('???');
+    },
+  );
+
   it('names every accepted criterion and says language and sort need one', () => {
     const recovery = declaredRecovery();
     for (const name of ['query', 'title', 'author', 'subject', 'publisher', 'isbn'])
@@ -672,6 +728,19 @@ describe('openlibrarySearchBooks — blank criteria', () => {
     expect((result.structuredContent as { notice: string }).notice).toBe(
       'No works matched title "faust". Try broader or different terms.',
     );
+  });
+
+  it.each([
+    { title: '😀' },
+    { author: '!!!' },
+    { subject: '???' },
+    { publisher: '!!!' },
+    { isbn: '123' },
+    { isbn: '9780441478125 0441478123' },
+  ])('forwards searchable symbols and catalog ISBNs unchanged %j', async (input) => {
+    const result = await runToolContract(openlibrarySearchBooks, input);
+    expect(result.isError).toBeFalsy();
+    for (const [field, value] of Object.entries(input)) expect(sentParams().get(field)).toBe(value);
   });
 
   it('leaves blank query and subject out of the request, the echo, and the empty-page notice', async () => {

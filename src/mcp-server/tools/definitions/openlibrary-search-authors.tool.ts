@@ -7,12 +7,12 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
+  AUTHOR_SEARCH_PAGE_CEILING,
   applyPaginationLimit,
   composeNotices,
-  PAGE_CEILING,
+  emptyPageNotice,
   paginationLimit,
   paginationLimitNotice,
-  pastEndNotice,
 } from '@/mcp-server/tools/limit-policy.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
 import { isBlank } from '@/services/open-library/search-criteria.js';
@@ -25,7 +25,7 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
   input: z.object({
     query: z.string().describe('Author name search query. Partial names and alternate names work.'),
     limit: paginationLimit(10).describe(
-      `Max results to return; values above ${PAGE_CEILING} apply ${PAGE_CEILING} when limit clamping is enabled.`,
+      `Max results to return; values above ${AUTHOR_SEARCH_PAGE_CEILING} apply ${AUTHOR_SEARCH_PAGE_CEILING} when limit clamping is enabled.`,
     ),
     offset: z.number().int().min(0).default(0).describe('Zero-based offset for pagination.'),
   }),
@@ -55,15 +55,28 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
               .string()
               .optional()
               .describe("Title of the author's most popular work. Absent when unavailable."),
-            work_count: z.number().describe('Number of works catalogued for this author.'),
+            work_count: z
+              .number()
+              .describe(
+                'Number of works credited to this author in the search index. The bibliography can list additional works even when this is zero.',
+              ),
             top_subjects: z
               .array(z.string())
               .describe("Most common subject tags across the author's works."),
             ratings_average: z
               .number()
+              .min(1)
+              .max(5)
               .optional()
               .describe(
-                "Average community rating across the author's works. Absent when no ratings exist.",
+                "Average community rating (1–5) across the author's indexed works. Absent when unrated or unavailable.",
+              ),
+            ratings_count: z
+              .int()
+              .nonnegative()
+              .optional()
+              .describe(
+                "Number of community ratings across the author's indexed works. Zero means unrated. Absent when unknown.",
               ),
           })
           .describe('A matching author record.'),
@@ -72,6 +85,14 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
   }),
 
   errors: [
+    {
+      reason: 'incomplete_author_search',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'Open Library returned an incomplete author search page or an invalid indexed work count.',
+      recovery: 'Retry the author search later to obtain complete indexed counts.',
+      retryable: true,
+      thrownBy: 'service',
+    },
     {
       reason: 'no_search_criteria',
       code: JsonRpcErrorCode.ValidationError,
@@ -92,7 +113,7 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
       .string()
       .optional()
       .describe(
-        'Guidance for an empty page or a requested limit above the page ceiling. Absent when neither applies.',
+        'Guidance for an empty page, a reduced limit or an author with zero indexed works. Absent when none applies.',
       ),
   },
 
@@ -104,7 +125,7 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
     const svc = getOpenLibraryService();
     const limit = applyPaginationLimit(
       input.limit,
-      PAGE_CEILING,
+      AUTHOR_SEARCH_PAGE_CEILING,
       'openlibrary_search_authors',
       ctx,
     );
@@ -121,20 +142,23 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
     // request matched authors, and reporting 0 would misdirect the correction.
     ctx.enrich.total(result.total);
 
-    // A notice is authored Markdown, so the caller's query is escaped inside it.
-    const query = escapeMarkdownInline(input.query);
-    const emptyNotice =
-      result.authors.length > 0
-        ? undefined
-        : result.total > 0
-          ? pastEndNotice(
+    let pageNotice: string | undefined;
+    if (result.authors.length === 0) {
+      const query = escapeMarkdownInline(input.query);
+      pageNotice =
+        result.total > 0
+          ? emptyPageNotice(
               input.offset,
               result.total,
               `${result.total} authors matched "${query}"`,
               'the query itself matched',
             )
           : `No authors matched "${query}". Try a partial name, check spelling, or use an alternate name form.`;
-    const notice = composeNotices(limitNotice, emptyNotice);
+    } else if (result.authors.some((author) => author.work_count === 0)) {
+      pageNotice =
+        'For authors with zero indexed works, check openlibrary_get_author_works before concluding the bibliography is empty.';
+    }
+    const notice = composeNotices(limitNotice, pageNotice);
     if (notice) ctx.enrich.notice(notice);
 
     return { ...result, offset: input.offset };
@@ -156,9 +180,10 @@ export const openlibrarySearchAuthors = tool('openlibrary_search_authors', {
         meta.push(`Born: ${escapeMarkdownInline(author.birth_date)}`);
       if (author.death_date !== undefined)
         meta.push(`Died: ${escapeMarkdownInline(author.death_date)}`);
-      meta.push(`Works: ${author.work_count}`);
+      meta.push(`Indexed works: ${author.work_count}`);
       if (author.ratings_average !== undefined) meta.push(`Rating: ${author.ratings_average}`);
-      if (meta.length) lines.push(meta.join(' | '));
+      if (author.ratings_count !== undefined) meta.push(`Ratings: ${author.ratings_count}`);
+      lines.push(meta.join(' | '));
       if (author.top_work !== undefined)
         lines.push(`**Top work:** ${escapeMarkdownInline(author.top_work)}`);
       lines.push(

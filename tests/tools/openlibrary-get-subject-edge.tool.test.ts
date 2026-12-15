@@ -26,7 +26,42 @@ describe('openlibraryGetSubject — edge cases and security', () => {
     expect(openlibraryGetSubject.input.parse({ subject: '' }).subject).toBe('');
   });
 
-  it.each(['', '   ', '\t\n'])(
+  it.each([
+    ['award:hugo_award=novel', 'award:hugo_award=novel'],
+    [' Place:  London (England) ', 'place:london_(england)'],
+    ['C++', 'c++'],
+    ['-', '-'],
+    ['!', '!'],
+    ['_', '_'],
+    ['? ?', '?_?'],
+    ['org:?', 'org:?'],
+  ])('retains the request key for %j', async (subject, key) => {
+    using fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ works: [], work_count: 0 }));
+    const result = await runToolContract(openlibraryGetSubject, { subject });
+    expect(result.structuredContent).toMatchObject({
+      subject_key: key,
+      works: [],
+      notice: expect.stringContaining('synonym'),
+    });
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      `/subjects/${encodeURIComponent(key)}.json`,
+    );
+  });
+
+  it.each([
+    '',
+    '   ',
+    '\t\n',
+    'place:  ',
+    'person:',
+    'Time:   ',
+    'place:?',
+    '?',
+    ',',
+    ' ;/?:@&=+$,<>#%"{}|\\^[]` ',
+  ])(
     'rejects blank subject %j before the service with recovery on both surfaces',
     async (subject) => {
       const svc = (
@@ -46,6 +81,8 @@ describe('openlibraryGetSubject — edge cases and security', () => {
         },
       });
       expect(JSON.stringify(result.content)).toContain('subject name');
+      expect(contentText(result)).toContain('place:London');
+      expect(contentText(result)).toContain('science fiction');
       expect(spy).not.toHaveBeenCalled();
     },
   );
@@ -75,6 +112,50 @@ describe('openlibraryGetSubject — edge cases and security', () => {
   });
 
   // ─── Unknown subject ─────────────────────────────────────────────────────────
+
+  it.each([{ works: null }, {}, { works: [] }])(
+    'preserves an explicit zero with %j',
+    async (body) => {
+      using spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ work_count: 0, ...body }));
+      const result = await runToolContract(openlibraryGetSubject, { subject: 'Mystery' });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(result.structuredContent).toMatchObject({ work_count: 0, works: [] });
+      expect(contentText(result)).toContain('No works found');
+    },
+  );
+
+  it('rejects a zero count contradicted by a nonempty list', async () => {
+    using spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ work_count: 0, works: [{ key: '/works/OL1W' }] }));
+    const result = await runToolContract(openlibraryGetSubject, { subject: 'Mystery' });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'upstream_unavailable', retryable: true } },
+    });
+  });
+
+  it.each([{ works: undefined }, { works: null }, { works: {} }, { works: [null] }])(
+    'rejects a malformed subject list %j',
+    async ({ works }) => {
+      using spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json({ work_count: 3, works }))
+        .mockResolvedValueOnce(Response.json({ work_count: 3, works: [{ key: '/works/OL1W' }] }));
+      const run = () => runToolContract(openlibraryGetSubject, { subject: 'Mystery' });
+      const failed = await run();
+      expect(spy).toHaveBeenCalledOnce();
+      expect(failed.structuredContent).toMatchObject({
+        error: { data: { reason: 'upstream_unavailable', retryable: true } },
+      });
+      expect(JSON.stringify(failed.content)).toContain('retry the same subject');
+      expect((await run()).structuredContent).toMatchObject({
+        works: [{ work_id: 'OL1W' }],
+      });
+    },
+  );
 
   it('returns a zero-work success for an unknown subject, with actionable guidance', async () => {
     const ctx = createMockContext({ errors: openlibraryGetSubject.errors });

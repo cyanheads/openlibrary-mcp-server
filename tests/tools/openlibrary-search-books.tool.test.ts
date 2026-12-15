@@ -263,6 +263,16 @@ describe('openlibrarySearchBooks', () => {
     expect(text).not.toContain('Status: error |');
   });
 
+  it('escapes the checked scan and preserves a false print flag', () => {
+    const work = makeWork({
+      availability: { status: 'open', ia_identifier: 'item*id', is_printdisabled: false },
+    });
+    const [block] = openlibrarySearchBooks.format!({ total: 1, offset: 0, works: [work] });
+    expect(block).toMatchObject({
+      text: expect.stringContaining('Print disabled: false | IA: item\\*id'),
+    });
+  });
+
   // A work with IA items can still come back without availability, so null says
   // nothing about whether an Internet Archive item exists.
   it('renders null availability as none returned, not as a missing IA item', () => {
@@ -333,6 +343,7 @@ describe('openlibrarySearchBooks', () => {
 
     const input = openlibrarySearchBooks.input.parse({
       query: 'history',
+      isbn: '9780441478125 0441478123',
       limit: 1500,
       include_availability: true,
     });
@@ -341,6 +352,7 @@ describe('openlibrarySearchBooks', () => {
     const { notice } = getEnrichment(ctx);
     expect(notice).toContain('Requested limit 1500; applied limit 1000.');
     expect(notice).toContain('Availability is unknown for 2 works OL1W, OL3W:');
+    expect(notice).toContain('10- or 13-digit ISBN');
   });
 
   it('handles sparse work (no optional fields)', () => {

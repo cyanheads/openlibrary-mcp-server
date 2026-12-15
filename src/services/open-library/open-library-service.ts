@@ -27,7 +27,7 @@ import {
   ResponseCache,
   recordCacheLookup,
 } from './response-cache.js';
-import { bookSearchCriteria } from './search-criteria.js';
+import { bookSearchCriteria, splitSubject } from './search-criteria.js';
 import type {
   AuthorDetail,
   AuthorLookupGaps,
@@ -41,7 +41,9 @@ import type {
   EditionSummary,
   InsideMatch,
   InsidePartialAnswer,
+  RecordMetadata,
   ResolvedEdition,
+  SearchRatings,
   SearchWork,
   SubjectWork,
   WorkAvailability,
@@ -319,6 +321,10 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
 /** An upstream array's entries, or none when the field is not an array. */
 function arrayEntries(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
@@ -355,28 +361,55 @@ function editionCredits(raw: RawEditionCredits): EditionCredits {
   };
 }
 
-/** The `details` payload `/api/books.json?jscmd=details` returns per resolved bibkey. */
-type RawEditionDetails = RawEditionCredits & {
-  key?: string;
-  title?: string;
-  authors?: Array<{ key: string; name?: string }>;
-  publish_date?: string;
-  physical_format?: unknown;
-  edition_name?: unknown;
-  publishers?: string[];
-  languages?: Array<{ key: string }>;
-  isbn_10?: string[];
-  isbn_13?: string[];
-  oclc_numbers?: string[] | null;
-  oclc_number?: string[] | null;
-  lccn?: string[];
-  lc_classifications?: string[];
-  number_of_pages?: number;
-  description?: unknown;
-  covers?: number[];
-  works?: Array<{ key: string }>;
-  ocaid?: string;
+type RawRecordMetadata = {
+  revision?: unknown;
+  last_modified?: { value?: unknown } | null;
 };
+
+/** A cached record can differ from the latest revision. Use only its own metadata. */
+function recordMetadata({ revision, last_modified }: RawRecordMetadata): RecordMetadata {
+  const modified = last_modified?.value;
+  return {
+    ...(isCount(revision) && { revision }),
+    ...(isNonBlankString(modified) && { last_modified: modified }),
+  };
+}
+
+type RawEditionPages = {
+  pagination?: unknown;
+  number_of_pages?: unknown;
+};
+
+function editionPages({ pagination, number_of_pages }: RawEditionPages) {
+  return {
+    ...(isNonBlankString(pagination) && { pagination }),
+    ...(typeof number_of_pages === 'number' && { page_count: number_of_pages }),
+  };
+}
+
+/** The `details` payload `/api/books.json?jscmd=details` returns per resolved bibkey. */
+type RawEditionDetails = RawRecordMetadata &
+  RawEditionPages &
+  RawEditionCredits & {
+    key?: string;
+    title?: string;
+    authors?: Array<{ key: string; name?: string }>;
+    publish_date?: string;
+    physical_format?: unknown;
+    edition_name?: unknown;
+    publishers?: string[];
+    languages?: Array<{ key: string }>;
+    isbn_10?: string[];
+    isbn_13?: string[];
+    oclc_numbers?: string[] | null;
+    oclc_number?: string[] | null;
+    lccn?: string[];
+    lc_classifications?: string[];
+    description?: unknown;
+    covers?: number[];
+    works?: Array<{ key: string }>;
+    ocaid?: string;
+  };
 
 /**
  * Strips the `{{{…}}}` markers the full-text index wraps around matched terms.
@@ -463,6 +496,15 @@ const AUTHOR_OLID = /^OL\d+A$/i;
 
 /** A work OLID in any case. */
 const WORK_OLID = /^OL\d+W$/i;
+
+/** An edition OLID in any case, including standalone entries in the work index. */
+export const EDITION_OLID = /^OL\d+M$/i;
+
+/** The index also assigns /works/ keys to editions without a parent work. */
+function indexIdentity(key: string): Pick<SearchWork, 'work_id' | 'edition_id'> {
+  const id = stripPrefix(key, '/works/');
+  return EDITION_OLID.test(id) ? { work_id: id, edition_id: id } : { work_id: id };
+}
 
 /**
  * Upper-cases `id` when it has `shape`, the OLID shape of one record kind. Open
@@ -566,7 +608,7 @@ function toEbookAccess(raw: string | null | undefined, ctx: Context): SearchWork
   return 'unclassified';
 }
 
-/** The seven availability flags the output schema carries. */
+/** Flags for the single scan checked by Internet Archive. */
 const AVAILABILITY_FLAGS = [
   'available_to_browse',
   'available_to_borrow',
@@ -575,6 +617,7 @@ const AVAILABILITY_FLAGS = [
   'is_lendable',
   'is_previewable',
   'is_restricted',
+  'is_printdisabled',
 ] as const satisfies ReadonlyArray<keyof WorkAvailability>;
 
 /**
@@ -586,23 +629,22 @@ const AVAILABILITY_FLAGS = [
  * when it carries its expected type — a null or absent flag is omitted, never
  * defaulted, because `false` would contradict a `status: "open"` work.
  *
- * An `"error"` status keeps nothing but the status: the lookup failed, so the
- * flags riding along with it are placeholders rather than facts. A missing or
- * non-string status reads `"unknown"`, and a value that is not an object at all
+ * An `"error"` retains the scan identifier, but the lookup failed, so the
+ * flags riding along with it are placeholders rather than facts. A missing,
+ * blank or non-string status reads `"unknown"`, and a value that is not an object at all
  * is treated as no availability returned.
  */
-function toWorkAvailability(raw: unknown): WorkAvailability | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const status = typeof record.status === 'string' ? record.status : 'unknown';
-  if (status === 'error') return { status };
-
+function toWorkAvailability(record: unknown): WorkAvailability | null {
+  if (!isRecord(record)) return null;
+  const status = isNonBlankString(record.status) ? record.status : 'unknown';
   const availability: WorkAvailability = { status };
+  if (isNonBlankString(record.identifier)) availability.ia_identifier = record.identifier;
+  if (status === 'error') return availability;
   for (const flag of AVAILABILITY_FLAGS) {
     const value = record[flag];
     if (typeof value === 'boolean') availability[flag] = value;
   }
-  if (typeof record.openlibrary_edition === 'string') {
+  if (isNonBlankString(record.openlibrary_edition)) {
     availability.openlibrary_edition = record.openlibrary_edition;
   }
   return availability;
@@ -611,7 +653,7 @@ function toWorkAvailability(raw: unknown): WorkAvailability | null {
 /**
  * Most work keys one availability lookup names. A 100-key lookup's URL runs to
  * about 3.3 KB, well inside what Open Library's front end accepts, and a
- * full 1000-row page then costs at most ten lookups.
+ * full 1000-row page then costs at most ten initial lookups.
  */
 const AVAILABILITY_LOOKUP_KEYS = 100;
 
@@ -716,7 +758,7 @@ const REDIRECT_TYPE_KEY = '/type/redirect';
  * alone says nothing — a live author carries `"location": null`, a live work
  * no `location` key at all — so `type.key` is the only honest discriminator.
  */
-type RawMergeable = {
+type RawMergeable = RawRecordMetadata & {
   key?: string;
   type?: { key?: string };
   location?: unknown;
@@ -752,7 +794,6 @@ type RawWorkRecord = RawMergeable & {
   covers?: number[];
   authors?: Array<{ author?: { key?: string } }>;
   created?: { value: string };
-  last_modified?: { value: string };
 };
 
 /** How {@link OpenLibraryService.followMergeRedirects} walks one record kind's chain. */
@@ -854,15 +895,53 @@ export function coverIdentifierExpectation(
   // photo URL that can only ever serve the placeholder, so the suffix is checked
   // against the target rather than accepted as any OLID.
   return target === 'author'
-    ? /^OL\d+A$/i.test(identifier)
+    ? AUTHOR_OLID.test(identifier)
       ? undefined
       : 'an author OLID ending in A (e.g., OL24638A)'
-    : /^OL\d+M$/i.test(identifier)
+    : EDITION_OLID.test(identifier)
       ? undefined
       : 'an edition OLID ending in M (e.g., OL7353617M)';
 }
 
 // ─── Response cache answer checks ───────────────────────────────────────────────
+
+/** Open Library uses a zero average for an unrated record. Sparse records can omit either field. */
+function searchRatings(doc: { ratings_count?: unknown; ratings_average?: unknown }): SearchRatings {
+  const { ratings_count: count, ratings_average: average } = doc;
+  const ratings: SearchRatings = {};
+  if (isCount(count)) ratings.ratings_count = count;
+  if (count !== 0 && typeof average === 'number' && average >= 1 && average <= 5) {
+    ratings.ratings_average = average;
+  }
+  return ratings;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Only explicit indexed counts can support the zero-work advisory, including on cached pages. */
+function isCompleteAuthorSearch(body: unknown): body is { docs: unknown[] } {
+  return (
+    isRecord(body) &&
+    isCount(body.numFound) &&
+    Array.isArray(body.docs) &&
+    body.docs.every((doc: unknown) => isRecord(doc) && isCount(doc.work_count))
+  );
+}
+
+/** A zero count can stand alone. A positive count needs a list, even on an empty page. */
+function isCompleteSubjectPage(
+  body: unknown,
+): body is { work_count: number; works?: unknown[] | null } {
+  if (!isRecord(body) || !isCount(body.work_count)) return false;
+  if (body.works == null) return body.work_count === 0;
+  return (
+    Array.isArray(body.works) &&
+    (body.work_count > 0 || body.works.length === 0) &&
+    body.works.every(isRecord)
+  );
+}
 
 /** The cache policy of a call site whose answer is a list: stored only when the list is non-empty. */
 function listPolicy(site: CacheSite, field: string): CachePolicy {
@@ -913,7 +992,7 @@ function isCompleteInsideAnswer(body: unknown): boolean {
     isRecord(shards) &&
     shards.failed === 0 &&
     isRecord(hits) &&
-    typeof hits.total === 'number' &&
+    isCount(hits.total) &&
     Array.isArray(hits.hits) &&
     hits.hits.length > 0
   );
@@ -1184,7 +1263,7 @@ export class OpenLibraryService {
     // availability comes from a keyed lookup after this request.
     qs.set(
       'fields',
-      'key,title,author_name,author_key,first_publish_year,edition_count,cover_i,subject,ebook_access,has_fulltext,ratings_average,ia,editions,editions.key,editions.title,editions.language,editions.publisher',
+      'key,title,author_name,author_key,first_publish_year,edition_count,cover_i,subject,ebook_access,has_fulltext,ratings_average,ratings_count,ia,editions,editions.key,editions.title,editions.language,editions.publisher',
     );
 
     const url = `${BASE_URL}/search.json?${qs.toString()}`;
@@ -1207,7 +1286,8 @@ export class OpenLibraryService {
         subject?: string[];
         ebook_access?: string;
         has_fulltext?: boolean;
-        ratings_average?: number;
+        ratings_average?: unknown;
+        ratings_count?: unknown;
         ia?: string[];
         editions?: unknown;
       }>;
@@ -1229,10 +1309,9 @@ export class OpenLibraryService {
     });
 
     const works: SearchWork[] = raw.docs.map((doc) => {
-      const workId = doc.key ? stripPrefix(doc.key, '/works/') : '';
       const ebookAccess = toEbookAccess(doc.ebook_access, ctx);
       return {
-        work_id: workId,
+        ...indexIdentity(doc.key ?? ''),
         title: doc.title ?? '',
         author_names: doc.author_name ?? [],
         author_ids: (doc.author_key ?? []).map((k) => stripPrefix(k, '/authors/')),
@@ -1245,8 +1324,8 @@ export class OpenLibraryService {
         ...(doc.subject?.length ? { subjects: doc.subject } : {}),
         ebook_access: ebookAccess,
         has_fulltext: doc.has_fulltext ?? false,
-        ...(typeof doc.ratings_average === 'number' && { ratings_average: doc.ratings_average }),
-        ia_identifiers: doc.ia ?? [],
+        ...searchRatings(doc),
+        ia_identifiers: arrayEntries(doc.ia).filter(isNonBlankString),
         ...matchingEdition(doc.editions),
       };
     });
@@ -1257,7 +1336,11 @@ export class OpenLibraryService {
     // key is spliced into the lookup's quoted query.
     const { found, unknown } = await this.lookupAvailability(
       works
-        .filter((work) => work.ia_identifiers.length > 0 && WORK_OLID.test(work.work_id))
+        .filter(
+          (work) =>
+            work.ia_identifiers.length > 0 &&
+            (work.edition_id !== undefined || WORK_OLID.test(work.work_id)),
+        )
         .map((work) => work.work_id),
       ctx,
       deadlineAt,
@@ -1296,8 +1379,8 @@ export class OpenLibraryService {
    * answer (its availability service reports failure for the whole batch). Those
    * works are asked about once more, after every first lookup has settled and
    * {@link AVAILABILITY_REASK_DELAY_MS} has passed, one re-ask at a time; a work
-   * still `null` is unknown too. A work whose answer leaves `availability` out
-   * has no scan the Internet Archive lends — "none returned", not unknown.
+   * still `null` is unknown too. A missing row leaves the lookup unresolved.
+   * A returned row without `availability` is a completed lookup with no lending data.
    *
    * Returns each answered work's raw lending payload by work ID, and the IDs
    * whose availability is unknown.
@@ -1328,7 +1411,8 @@ export class OpenLibraryService {
           deadlineMs: deadlineAt - Date.now(),
         },
       );
-      return availabilityLookupSchema.parse(raw).docs;
+      const { docs } = availabilityLookupSchema.parse(raw);
+      return new Map(docs.map((doc) => [stripPrefix(doc.key, '/works/'), doc]));
     };
 
     const batch = new BestEffortBatch({
@@ -1348,13 +1432,10 @@ export class OpenLibraryService {
     const unknown = new Set<string>();
     const unanswered: string[] = [];
     for (const { chunk, docs } of answers) {
-      if (!docs) {
-        for (const id of chunk) unknown.add(id);
-        continue;
-      }
-      for (const doc of docs) {
-        const id = stripPrefix(doc.key, '/works/');
-        if (doc.availability === null) unanswered.push(id);
+      for (const id of chunk) {
+        const doc = docs?.get(id);
+        if (!doc) unknown.add(id);
+        else if (doc.availability === null) unanswered.push(id);
         else found.set(id, doc.availability);
       }
     }
@@ -1378,10 +1459,7 @@ export class OpenLibraryService {
     for (let i = 0; i < unanswered.length; i += AVAILABILITY_LOOKUP_KEYS) {
       const ids = unanswered.slice(i, i + AVAILABILITY_LOOKUP_KEYS);
       const outcome = await reask.run(() => request(ids), { works: ids.length });
-      const retried =
-        outcome.status === 'ok'
-          ? new Map(outcome.value.map((doc) => [stripPrefix(doc.key, '/works/'), doc]))
-          : undefined;
+      const retried = outcome.status === 'ok' ? outcome.value : undefined;
       for (const id of ids) {
         const doc = retried?.get(id);
         if (doc && doc.availability !== null) found.set(id, doc.availability);
@@ -1423,7 +1501,7 @@ export class OpenLibraryService {
         .filter((key): key is string => typeof key === 'string')
         .map(normalizeAuthorId),
       ...(raw.created?.value !== undefined ? { created: raw.created.value } : {}),
-      ...(raw.last_modified?.value !== undefined ? { last_modified: raw.last_modified.value } : {}),
+      ...recordMetadata(raw),
     };
   }
 
@@ -1486,21 +1564,22 @@ export class OpenLibraryService {
     const raw = await this.fetchOrNull<{
       size: number;
       entries: Array<
-        RawEditionCredits & {
-          key: string;
-          title?: string;
-          authors?: unknown;
-          publish_date?: string;
-          physical_format?: unknown;
-          edition_name?: unknown;
-          publishers?: string[];
-          languages?: Array<{ key: string }>;
-          isbn_10?: string[];
-          isbn_13?: string[];
-          number_of_pages?: number;
-          covers?: number[];
-          works?: Array<{ key: string }>;
-        }
+        RawRecordMetadata &
+          RawEditionPages &
+          RawEditionCredits & {
+            key: string;
+            title?: string;
+            authors?: unknown;
+            publish_date?: string;
+            physical_format?: unknown;
+            edition_name?: unknown;
+            publishers?: string[];
+            languages?: Array<{ key: string }>;
+            isbn_10?: string[];
+            isbn_13?: string[];
+            covers?: number[];
+            works?: Array<{ key: string }>;
+          }
       >;
     }>(url, ctx, deadlineAt, listPolicy('editions_page', 'entries'));
 
@@ -1526,7 +1605,8 @@ export class OpenLibraryService {
       languages: (e.languages ?? []).map((l) => extractLanguageCode(l.key)),
       isbn_10: e.isbn_10 ?? [],
       isbn_13: e.isbn_13 ?? [],
-      ...(typeof e.number_of_pages === 'number' && { page_count: e.number_of_pages }),
+      ...editionPages(e),
+      ...recordMetadata(e),
       cover_ids: sanitizeImageIds(e.covers),
       ...(e.works?.[0]?.key ? { work_id: stripPrefix(e.works[0].key, '/works/') } : {}),
     }));
@@ -1640,7 +1720,8 @@ export class OpenLibraryService {
       oclc: mergeOclcNumbers(d),
       lccn: d.lccn ?? [],
       lc_classifications: d.lc_classifications ?? [],
-      ...(typeof d.number_of_pages === 'number' && { page_count: d.number_of_pages }),
+      ...editionPages(d),
+      ...recordMetadata(d),
       ...(description !== undefined ? { description } : {}),
       cover_ids: sanitizeImageIds(d.covers),
       ...(workKey ? { work_id: stripPrefix(workKey, '/works/') } : {}),
@@ -1808,6 +1889,8 @@ export class OpenLibraryService {
   ): Promise<{
     total: number;
     offset: number;
+    /** Upstream rows consumed, including hits without a usable identifier. */
+    hitCount: number;
     matches: InsideMatch[];
     partial?: InsidePartialAnswer;
   }> {
@@ -1815,6 +1898,8 @@ export class OpenLibraryService {
       q: query,
       limit: String(limit),
       offset: String(offset),
+      // Disable automatic phrase wrapping. Explicit quotes stay in the query.
+      phrase: 'false',
     });
     const url = `${BASE_URL}/search/inside.json?${qs.toString()}`;
     ctx.log.debug('Searching inside books', { query, limit, offset });
@@ -1838,7 +1923,7 @@ export class OpenLibraryService {
     });
 
     const hits = raw?.hits;
-    if (typeof hits?.total !== 'number') {
+    if (!isCount(hits?.total) || !Array.isArray(hits.hits)) {
       throw serviceUnavailable(
         "Open Library's full-text search answered HTTP 200 without a result set.",
         { reason: 'upstream_unavailable', retryable: true },
@@ -1846,11 +1931,12 @@ export class OpenLibraryService {
     }
 
     const matches: InsideMatch[] = [];
-    for (const hit of hits.hits ?? []) {
+    for (const hit of hits.hits) {
       // These `fields` values arrive as arrays; the IA identifier is the only
       // join back to the catalogue, so a hit without one is unusable.
-      const iaIdentifier = hit.fields?.identifier?.[0];
-      if (!iaIdentifier) continue;
+      const identifiers = hit?.fields?.identifier;
+      const iaIdentifier = Array.isArray(identifiers) ? identifiers[0] : undefined;
+      if (!isNonBlankString(iaIdentifier)) continue;
       const title = hit.fields?.meta_title?.[0];
       const creator = hit.fields?.meta_creator?.[0];
       matches.push({
@@ -1863,9 +1949,14 @@ export class OpenLibraryService {
     }
 
     const partial = insidePartialAnswer(raw);
-    if (!partial) return { total: hits.total, offset, matches };
-    ctx.log.info('Full-text search answered partially', { ...partial });
-    return { total: hits.total, offset, matches, partial };
+    if (partial) ctx.log.info('Full-text search answered partially', { ...partial });
+    return {
+      total: hits.total,
+      offset,
+      hitCount: hits.hits.length,
+      matches,
+      ...(partial && { partial }),
+    };
   }
 
   // ─── Authors ──────────────────────────────────────────────────────────────────
@@ -1888,11 +1979,22 @@ export class OpenLibraryService {
         birth_date?: string;
         death_date?: string;
         top_work?: string;
-        work_count?: number;
+        work_count: number;
         top_subjects?: string[];
-        ratings_average?: number;
+        ratings_average?: unknown;
+        ratings_count?: unknown;
       }>;
-    }>(url, ctx, 'search', { cache: listPolicy('author_search', 'docs') });
+    }>(url, ctx, 'search', {
+      cache: {
+        site: 'author_search',
+        isAnswer: (body) => isCompleteAuthorSearch(body) && body.docs.length > 0,
+      },
+    });
+    if (!isCompleteAuthorSearch(raw)) {
+      throw serviceUnavailable('Open Library returned an incomplete author search page.', {
+        reason: 'incomplete_author_search',
+      });
+    }
 
     return {
       total: raw.numFound,
@@ -1903,9 +2005,9 @@ export class OpenLibraryService {
         ...(d.birth_date ? { birth_date: d.birth_date } : {}),
         ...(d.death_date ? { death_date: d.death_date } : {}),
         ...(d.top_work ? { top_work: d.top_work } : {}),
-        work_count: d.work_count ?? 0,
+        work_count: d.work_count,
         top_subjects: d.top_subjects ?? [],
-        ...(typeof d.ratings_average === 'number' && { ratings_average: d.ratings_average }),
+        ...searchRatings(d),
       })),
     };
   }
@@ -1924,6 +2026,7 @@ export class OpenLibraryService {
     return {
       author_id: canonicalId,
       name: raw.name ?? '',
+      ...recordMetadata(raw),
       ...(raw.personal_name ? { personal_name: raw.personal_name } : {}),
       ...(raw.fuller_name ? { fuller_name: raw.fuller_name } : {}),
       ...(bio !== undefined ? { bio } : {}),
@@ -1958,12 +2061,14 @@ export class OpenLibraryService {
 
     const raw = await this.fetchOrNull<{
       size?: number;
-      entries?: Array<{
-        key: string;
-        title?: string;
-        first_publish_date?: string;
-        covers?: number[];
-      }>;
+      entries?: Array<
+        RawRecordMetadata & {
+          key: string;
+          title?: string;
+          first_publish_date?: string;
+          covers?: number[];
+        }
+      >;
     }>(url, ctx, deadlineAt, listPolicy('author_works_page', 'entries'));
 
     // A 404 maps to null via fetchOrNull; an empty {} 200 carries neither field.
@@ -1974,6 +2079,7 @@ export class OpenLibraryService {
       author_id: id,
       works: (raw.entries ?? []).map((e) => ({
         work_id: stripPrefix(e.key ?? '', '/works/'),
+        ...recordMetadata(e),
         title: e.title ?? '',
         ...(e.first_publish_date ? { first_publish_date: e.first_publish_date } : {}),
         cover_ids: sanitizeImageIds(e.covers),
@@ -2044,13 +2150,8 @@ export class OpenLibraryService {
     work_count: number;
     works: SubjectWork[];
   }> {
-    const lowered = subject.trim().toLowerCase();
-    // Whitespace after a browse prefix's colon would join the value as an
-    // underscore ("place:_london") and match nothing.
-    const prefix = ['place:', 'person:', 'time:'].find((p) => lowered.startsWith(p));
-    const subjectKey = (
-      prefix ? prefix + lowered.slice(prefix.length).trimStart() : lowered
-    ).replace(/\s+/g, '_');
+    const { prefix, value } = splitSubject(subject);
+    const subjectKey = prefix + value;
     const qs = new URLSearchParams({
       limit: String(limit),
       offset: String(offset),
@@ -2062,23 +2163,50 @@ export class OpenLibraryService {
       name?: string;
       key?: string;
       subject_type?: unknown;
-      work_count?: number;
+      work_count?: unknown;
       works?: Array<{
         key: string;
+        first_publish_year?: unknown;
+        has_fulltext?: unknown;
+        public_scan?: unknown;
+        ia?: unknown;
+        lending_edition?: unknown;
         title?: string;
         authors?: Array<{ name: string }>;
         edition_count?: number;
         cover_id?: number;
       }>;
-    }>(url, ctx, 'search', { cache: listPolicy('subject', 'works') });
+    }>(url, ctx, 'search', {
+      cache: {
+        site: 'subject',
+        isAnswer: (body) => isCompleteSubjectPage(body) && Boolean(body.works?.length),
+      },
+    });
+
+    if (!isCompleteSubjectPage(raw)) {
+      throw serviceUnavailable(
+        'Open Library returned a subject page without a valid count or list of matching works.',
+        {
+          reason: 'upstream_unavailable',
+          retryable: true,
+        },
+      );
+    }
 
     return {
       subject_name: raw.name ?? subject,
       subject_key: subjectKey,
       ...(typeof raw.subject_type === 'string' && { subject_type: raw.subject_type }),
-      work_count: raw.work_count ?? 0,
+      work_count: raw.work_count,
       works: (raw.works ?? []).map((w) => ({
-        work_id: stripPrefix(w.key ?? '', '/works/'),
+        ...indexIdentity(w.key ?? ''),
+        ...(typeof w.first_publish_year === 'number' && {
+          first_publish_year: w.first_publish_year,
+        }),
+        ...(typeof w.has_fulltext === 'boolean' && { has_fulltext: w.has_fulltext }),
+        ...(typeof w.public_scan === 'boolean' && { public_scan: w.public_scan }),
+        ...(isNonBlankString(w.ia) && { ia_identifier: w.ia }),
+        ...(isNonBlankString(w.lending_edition) && { lending_edition: w.lending_edition }),
         title: w.title ?? '',
         author_names: (w.authors ?? []).map((a) => a.name),
         edition_count: w.edition_count ?? 0,

@@ -3,9 +3,17 @@
  * @module services/open-library/types
  */
 
+/** Search-index counts can be reported independently of the corresponding mean. */
+export type SearchRatings = {
+  ratings_count?: number;
+  ratings_average?: number;
+};
+
 /** Work-level record as returned by the search API. */
-export type SearchWork = {
+export type SearchWork = SearchRatings & {
   work_id: string;
+  /** Standalone edition indexed under a synthetic work key. */
+  edition_id?: string;
   title: string;
   author_names: string[];
   author_ids: string[];
@@ -15,7 +23,6 @@ export type SearchWork = {
   subjects?: string[];
   ebook_access: 'no_ebook' | 'unclassified' | 'printdisabled' | 'borrowable' | 'public';
   has_fulltext: boolean;
-  ratings_average?: number;
   /**
    * Present when include_availability is true; null when Open Library returned
    * no availability for the work (always the case without an IA item, and
@@ -33,13 +40,15 @@ export type SearchWork = {
 };
 
 /**
- * Reading availability from Internet Archive. Upstream leaves flags null or
+ * Reading availability for one Internet Archive scan. Upstream leaves flags null or
  * absent on some works, so every flag is optional — an omitted flag is unknown,
  * never `false`. `status` is always present: `"unknown"` when upstream sent
- * none, and a bare `"error"` when the lending lookup failed.
+ * none, and `"error"` with no flags when the lending lookup failed.
  */
 export type WorkAvailability = {
   status: string;
+  ia_identifier?: string;
+  is_printdisabled?: boolean;
   available_to_browse?: boolean;
   available_to_borrow?: boolean;
   available_to_waitlist?: boolean;
@@ -50,8 +59,14 @@ export type WorkAvailability = {
   openlibrary_edition?: string;
 };
 
+/** Catalog metadata for the record as fetched. */
+export type RecordMetadata = {
+  revision?: number;
+  last_modified?: string;
+};
+
 /** Full work detail. */
-export type WorkDetail = {
+export type WorkDetail = RecordMetadata & {
   work_id: string;
   title: string;
   description?: string | undefined;
@@ -62,7 +77,6 @@ export type WorkDetail = {
   cover_ids: number[];
   author_ids: string[];
   created?: string;
-  last_modified?: string;
 };
 
 /** A contributor credited on one edition — a translator, editor, illustrator, and so on. */
@@ -87,23 +101,30 @@ export type EditionCredits = {
   translated_from?: string[];
 };
 
-/** Edition summary within a work's edition list. */
-export type EditionSummary = EditionCredits & {
-  edition_id: string;
-  title: string;
-  /** Only the edition's own usable author keys, in catalog order. */
-  author_ids: string[];
-  publish_date?: string;
-  physical_format?: string;
-  edition_name?: string;
-  publishers: string[];
-  languages: string[];
-  isbn_10: string[];
-  isbn_13: string[];
+/** The physical description and numeric count are independent catalog fields. */
+type EditionPages = {
+  pagination?: string;
   page_count?: number;
-  cover_ids: number[];
-  work_id?: string;
 };
+
+/** Edition summary within a work's edition list. */
+export type EditionSummary = RecordMetadata &
+  EditionPages &
+  EditionCredits & {
+    edition_id: string;
+    title: string;
+    /** Only the edition's own usable author keys, in catalog order. */
+    author_ids: string[];
+    publish_date?: string;
+    physical_format?: string;
+    edition_name?: string;
+    publishers: string[];
+    languages: string[];
+    isbn_10: string[];
+    isbn_13: string[];
+    cover_ids: number[];
+    work_id?: string;
+  };
 
 /**
  * An author credited on an edition. `source` records where the attribution came
@@ -118,27 +139,28 @@ export type EditionAuthor = {
 };
 
 /** Full edition detail. */
-export type EditionDetail = EditionCredits & {
-  edition_id: string;
-  title: string;
-  authors: EditionAuthor[];
-  publish_date?: string | undefined;
-  publishers: string[];
-  language?: string | undefined;
-  languages?: string[];
-  physical_format?: string;
-  edition_name?: string;
-  isbn_10: string[];
-  isbn_13: string[];
-  oclc: string[];
-  lccn: string[];
-  lc_classifications: string[];
-  page_count?: number | undefined;
-  description?: string | undefined;
-  cover_ids: number[];
-  work_id?: string | undefined;
-  ebook_url?: string | undefined;
-};
+export type EditionDetail = RecordMetadata &
+  EditionPages &
+  EditionCredits & {
+    edition_id: string;
+    title: string;
+    authors: EditionAuthor[];
+    publish_date?: string | undefined;
+    publishers: string[];
+    language?: string | undefined;
+    languages?: string[];
+    physical_format?: string;
+    edition_name?: string;
+    isbn_10: string[];
+    isbn_13: string[];
+    oclc: string[];
+    lccn: string[];
+    lc_classifications: string[];
+    description?: string | undefined;
+    cover_ids: number[];
+    work_id?: string | undefined;
+    ebook_url?: string | undefined;
+  };
 
 /**
  * One resolved row of an identifier batch: the caller's identifier exactly as
@@ -160,7 +182,7 @@ export type AuthorLookupGaps = {
 };
 
 /** Author search result. */
-export type AuthorSearchResult = {
+export type AuthorSearchResult = SearchRatings & {
   author_id: string;
   name: string;
   alternate_names: string[];
@@ -169,11 +191,10 @@ export type AuthorSearchResult = {
   top_work?: string;
   work_count: number;
   top_subjects: string[];
-  ratings_average?: number;
 };
 
 /** Full author detail. */
-export type AuthorDetail = {
+export type AuthorDetail = RecordMetadata & {
   author_id: string;
   name: string;
   personal_name?: string | undefined;
@@ -192,7 +213,7 @@ export type AuthorDetail = {
 };
 
 /** Work summary in author works list. */
-export type AuthorWork = {
+export type AuthorWork = RecordMetadata & {
   work_id: string;
   title: string;
   first_publish_date?: string;
@@ -202,6 +223,12 @@ export type AuthorWork = {
 /** Work summary in a subject's work list. */
 export type SubjectWork = {
   work_id: string;
+  edition_id?: string;
+  first_publish_year?: number;
+  has_fulltext?: boolean;
+  public_scan?: boolean;
+  ia_identifier?: string;
+  lending_edition?: string;
   title: string;
   author_names: string[];
   edition_count: number;

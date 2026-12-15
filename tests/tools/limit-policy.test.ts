@@ -9,8 +9,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from '@cyanheads/mcp-ts-core';
-import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { openlibraryGetEditions } from '@/mcp-server/tools/definitions/openlibrary-get-editions.tool.js';
+import { openlibraryGetSubject } from '@/mcp-server/tools/definitions/openlibrary-get-subject.tool.js';
+import { openlibrarySearchAuthors } from '@/mcp-server/tools/definitions/openlibrary-search-authors.tool.js';
+import { openlibrarySearchBooks } from '@/mcp-server/tools/definitions/openlibrary-search-books.tool.js';
+import { initOpenLibraryService } from '@/services/open-library/open-library-service.js';
 
 const telemetry = vi.hoisted(() => ({ add: vi.fn(), create: vi.fn() }));
 vi.mock('@cyanheads/mcp-ts-core/utils', async (original) => ({
@@ -58,23 +63,31 @@ describe('limit policy', () => {
       applyPaginationLimit,
       paginationLimitNotice,
       composeNotices,
+      AUTHOR_SEARCH_PAGE_CEILING,
       PAGE_CEILING,
       INSIDE_PAGE_CEILING,
     } = await import('@/mcp-server/tools/limit-policy.js');
     expect(PAGE_CEILING).toBe(1000);
+    expect(AUTHOR_SEARCH_PAGE_CEILING).toBe(2500);
     expect(INSIDE_PAGE_CEILING).toBe(100);
     const ctx = createMockContext();
     const log = vi.spyOn(ctx.log, 'notice');
     expect(telemetry.create).not.toHaveBeenCalled();
-    expect(applyPaginationLimit(1000, 1000, 'openlibrary_search_authors', ctx)).toBe(1000);
-    expect(applyPaginationLimit(101, 1000, 'openlibrary_search_authors', ctx)).toBe(101);
+    expect(
+      applyPaginationLimit(2500, AUTHOR_SEARCH_PAGE_CEILING, 'openlibrary_search_authors', ctx),
+    ).toBe(2500);
+    expect(
+      applyPaginationLimit(101, AUTHOR_SEARCH_PAGE_CEILING, 'openlibrary_search_authors', ctx),
+    ).toBe(101);
     expect(applyPaginationLimit(100, 100, 'openlibrary_search_inside', ctx)).toBe(100);
     expect(telemetry.create).not.toHaveBeenCalled();
-    expect(applyPaginationLimit(1001, 1000, 'openlibrary_search_authors', ctx)).toBe(1000);
+    expect(
+      applyPaginationLimit(2501, AUTHOR_SEARCH_PAGE_CEILING, 'openlibrary_search_authors', ctx),
+    ).toBe(2500);
     expect(log).toHaveBeenCalledExactlyOnceWith('Applied Open Library request limit', {
       tool: 'openlibrary_search_authors',
-      requested: 1001,
-      applied: 1000,
+      requested: 2501,
+      applied: 2500,
     });
     expect(telemetry.create).toHaveBeenCalledTimes(1);
     expect(telemetry.add).toHaveBeenCalledExactlyOnceWith(1, {
@@ -114,16 +127,54 @@ describe('limit policy', () => {
   });
 
   it('words the past-end disclosure once for every page tool', async () => {
-    const { pastEndNotice } = await import('@/mcp-server/tools/limit-policy.js');
+    const { emptyPageNotice } = await import('@/mcp-server/tools/limit-policy.js');
     expect(
-      pastEndNotice(5000, 161, '161 works matched', 'the search criteria themselves matched'),
+      emptyPageNotice(5000, 161, '161 works matched', 'the search criteria themselves matched'),
     ).toBe(
       'Offset 5000 is past the end of the result set — 161 works matched, so the last offset that returns a result is 160. Retry with a lower offset; the search criteria themselves matched.',
     );
-    expect(pastEndNotice(1, 1, '1 edition belongs to OL1W')).toBe(
+    expect(emptyPageNotice(1, 1, '1 edition belongs to OL1W')).toBe(
       'Offset 1 is past the end of the result set — 1 edition belongs to OL1W, so the last offset that returns a result is 0. Retry with a lower offset.',
     );
   });
+});
+
+const page = { offset: 2, limit: 2501 };
+it.each([
+  {
+    name: 'authors',
+    body: { numFound: 10, docs: [] },
+    run: () => runToolContract(openlibrarySearchAuthors, { query: 'Austen', ...page }),
+  },
+  {
+    name: 'books',
+    body: { numFound: 10, start: 2, docs: [] },
+    run: () => runToolContract(openlibrarySearchBooks, { title: 'Emma', ...page }),
+  },
+  {
+    name: 'subjects',
+    body: { work_count: 10, works: [] },
+    run: () => runToolContract(openlibraryGetSubject, { subject: 'Mystery', ...page }),
+  },
+  {
+    name: 'editions',
+    body: { size: 10, entries: [] },
+    run: () => runToolContract(openlibraryGetEditions, { work_id: 'OL1W', ...page }),
+  },
+])('retries an empty page within the $name count without looping', async ({ body, run }) => {
+  initOpenLibraryService();
+  using spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(body));
+  const result = await run();
+  expect(spy).toHaveBeenCalledOnce();
+  expect(result.structuredContent).toMatchObject({ offset: 2, totalCount: 10 });
+  for (const surface of [
+    JSON.stringify(result.structuredContent),
+    JSON.stringify(result.content),
+  ]) {
+    expect(surface).toContain('applied limit');
+    expect(surface).toContain('Retry the same page');
+    expect(surface).not.toMatch(/past the end|Next offset/);
+  }
 });
 
 describe('real runtime startup policy', () => {

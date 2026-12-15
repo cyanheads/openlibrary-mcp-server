@@ -17,6 +17,7 @@ import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testi
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { openlibraryAuthorResource } from '@/mcp-server/resources/definitions/openlibrary-author.resource.js';
 import { openlibraryGetEdition } from '@/mcp-server/tools/definitions/openlibrary-get-edition.tool.js';
+import { openlibrarySearchAuthors } from '@/mcp-server/tools/definitions/openlibrary-search-authors.tool.js';
 import {
   ATTEMPT_TIMEOUT_MS,
   EDITION_ENRICHMENT_CONCURRENCY,
@@ -299,7 +300,7 @@ describe('OpenLibraryService — per-class timeouts and the retry deadline', () 
     await call.done;
 
     expect(call.state.error).toBeUndefined();
-    expect(call.state.value).toEqual({ total: 0, offset: 0, matches: [] });
+    expect(call.state.value).toEqual({ total: 0, offset: 0, matches: [], hitCount: 0 });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -1653,7 +1654,9 @@ const CACHED_CALLS: Array<
     1,
     () => ({
       numFound: 1,
-      docs: [{ key: '/authors/OL9A', name: 'Frank Herbert', top_subjects: ['Fiction'] }],
+      docs: [
+        { key: '/authors/OL9A', name: 'Frank Herbert', work_count: 1, top_subjects: ['Fiction'] },
+      ],
     }),
     () => getOpenLibraryService().searchAuthors('herbert', 10, 0, createMockContext()),
   ],
@@ -1752,6 +1755,57 @@ describe('response cache — the availability lookup is always live', () => {
 });
 
 describe('response cache — failures, empty pages, and partial answers are asked again', () => {
+  it.each([{ docs: [] }, { numFound: 0 }, { numFound: 1, docs: [null] }])(
+    'rejects an incomplete author search envelope %j',
+    async (body) => {
+      serve(() => Promise.resolve(json(body)));
+      await expect(
+        getOpenLibraryService().searchAuthors('Butler', 10, 0, createMockContext()),
+      ).rejects.toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'incomplete_author_search' },
+      });
+    },
+  );
+
+  it.each([undefined, null, -1, 0.5, '0'])(
+    'rejects an incomplete author page (work_count %j) and caches only the corrected page',
+    async (work_count) => {
+      let calls = 0;
+      serve(() =>
+        Promise.resolve(
+          json({
+            numFound: 2,
+            docs: [
+              { key: 'OL1A', work_count: 5 },
+              { key: 'OL2A', work_count: ++calls === 1 ? work_count : 0 },
+            ],
+          }),
+        ),
+      );
+      const search = () => runToolContract(openlibrarySearchAuthors, { query: 'Butler' });
+      const failed = await search();
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: {
+            reason: 'incomplete_author_search',
+            recovery: { hint: expect.stringContaining('Retry') },
+          },
+        },
+      });
+      expect(JSON.stringify(failed.content)).toContain('Retry');
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      for (let i = 0; i < 2; i++) {
+        expect((await search()).structuredContent).toMatchObject({
+          authors: [{ work_count: 5 }, { work_count: 0 }],
+        });
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    },
+  );
+
   const insideCall = () =>
     getOpenLibraryService().searchInside('"the spice must flow"', 10, 0, createMockContext());
   const workCall = () => getOpenLibraryService().getWork('OL1W', createMockContext());

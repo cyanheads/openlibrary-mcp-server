@@ -7,9 +7,14 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
+import { appendRecordMetadata, recordMetadata } from '@/mcp-server/record-metadata.js';
 import { NO_TITLE } from '@/mcp-server/tools/heading-placeholders.js';
 import { composeNotices, recordLimitClamp } from '@/mcp-server/tools/limit-policy.js';
-import { getOpenLibraryService, isIsbn } from '@/services/open-library/open-library-service.js';
+import {
+  EDITION_OLID,
+  getOpenLibraryService,
+  isIsbn,
+} from '@/services/open-library/open-library-service.js';
 import type { AuthorLookupGaps, EditionIdType } from '@/services/open-library/types.js';
 
 /**
@@ -35,7 +40,7 @@ function identifierExpectation(identifier: string, idType: EditionIdType): strin
       : 'an ISBN of 10 or 13 digits, where an ISBN-10 may end in an X check digit';
   }
   if (idType === 'olid') {
-    return /^OL\d+M$/i.test(identifier)
+    return EDITION_OLID.test(identifier)
       ? undefined
       : 'an Open Library Edition ID of the form OL…M (e.g., OL7353617M)';
   }
@@ -221,6 +226,13 @@ export const openlibraryGetEdition = tool('openlibrary_get_edition', {
                 'Library of Congress call numbers (e.g., "TL685.7 .M366 2008") — shelving classifications describing the subject, not identifiers. Not usable as a lookup value anywhere.',
               ),
             page_count: z.number().optional().describe('Page count. Absent when not recorded.'),
+            pagination: z
+              .string()
+              .optional()
+              .describe(
+                'Verbatim pagination statement, including leaves or plates when recorded. Independent of page_count.',
+              ),
+            ...recordMetadata.shape,
             description: z
               .string()
               .optional()
@@ -410,6 +422,9 @@ export const openlibraryGetEdition = tool('openlibrary_get_edition', {
       if (edition.language !== undefined) meta.push(`Language: ${literal(edition.language)}`);
       if (edition.page_count != null) meta.push(`Pages: ${edition.page_count}`);
       if (meta.length) lines.push(meta.join(' | '));
+      if (edition.pagination !== undefined)
+        lines.push(`**Pagination:** ${literal(edition.pagination)}`);
+      appendRecordMetadata(lines, edition);
       if (edition.languages) lines.push(`**Cataloged languages:** ${list(edition.languages)}`);
       if (edition.translated_from)
         lines.push(`**Translated from:** ${list(edition.translated_from)}`);

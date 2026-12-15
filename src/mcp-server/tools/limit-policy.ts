@@ -9,8 +9,11 @@ import { getServerConfig } from '@/config/server-config.js';
 
 let clampCounter: ReturnType<typeof createCounter> | undefined;
 
-/** Largest page the editions, author-works, subject, and search endpoints serve in one request. */
+/** Page ceiling for editions, author works, subjects, and book search. */
 export const PAGE_CEILING = 1000;
+
+/** Author search serves a larger page of compact index records in one request. */
+export const AUTHOR_SEARCH_PAGE_CEILING = 2500;
 
 /** `/search/inside.json` answers HTTP 422 above 100 rows per page. */
 export const INSIDE_PAGE_CEILING = 100;
@@ -65,19 +68,22 @@ export function paginationLimitNotice(
 ): string | undefined {
   if (applied >= requested) return;
   const next = offset + returned;
-  return `Requested limit ${requested}; applied limit ${applied}.${next < end ? ` Next offset: ${next}.` : ''}`;
+  return `Requested limit ${requested}; applied limit ${applied}.${returned > 0 && next < end ? ` Next offset: ${next}.` : ''}`;
 }
 
 /**
- * Disclose a page requested at or past the last row. `matched` is the clause naming what matched
+ * Explain an empty page with a positive total. `matched` is the clause naming what matched
  * ("161 editions belong to OL45804W"); `tail` closes the retry advice when one applies.
  */
-export function pastEndNotice(
+export function emptyPageNotice(
   offset: number,
   total: number,
   matched: string,
   tail?: string,
 ): string {
+  if (offset < total) {
+    return `Open Library reported ${total} results but returned an empty page at offset ${offset}. Retry the same page.`;
+  }
   return `Offset ${offset} is past the end of the result set — ${matched}, so the last offset that returns a result is ${total - 1}. Retry with a lower offset${tail ? `; ${tail}` : ''}.`;
 }
 

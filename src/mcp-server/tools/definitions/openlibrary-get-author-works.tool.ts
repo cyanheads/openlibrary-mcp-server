@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { appendRecordMetadata, recordMetadata } from '@/mcp-server/record-metadata.js';
 import {
   applyPaginationLimit,
   composeNotices,
@@ -57,6 +58,7 @@ export const openlibraryGetAuthorWorks = tool('openlibrary_get_author_works', {
                 'Open Library Work ID (OL…W). Use for openlibrary_get_work or openlibrary_get_editions.',
               ),
             title: z.string().describe('Work title.'),
+            ...recordMetadata.shape,
             first_publish_date: z
               .string()
               .optional()
@@ -155,6 +157,7 @@ export const openlibraryGetAuthorWorks = tool('openlibrary_get_author_works', {
       lines.push('### Work');
       lines.push(`**Title:** ${escapeMarkdownInline(work.title)}`);
       lines.push(`**Work ID:** ${escapeMarkdownInline(work.work_id)}`);
+      appendRecordMetadata(lines, work);
       if (work.first_publish_date !== undefined)
         lines.push(`**First published:** ${escapeMarkdownInline(work.first_publish_date)}`);
       lines.push(`**Cover IDs:** ${work.cover_ids.length ? work.cover_ids.join(', ') : '[]'}`);

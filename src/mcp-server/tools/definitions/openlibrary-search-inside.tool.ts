@@ -9,10 +9,10 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   applyPaginationLimit,
   composeNotices,
+  emptyPageNotice,
   INSIDE_PAGE_CEILING,
   paginationLimit,
   paginationLimitNotice,
-  pastEndNotice,
 } from '@/mcp-server/tools/limit-policy.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
 import { isBlank } from '@/services/open-library/search-criteria.js';
@@ -47,7 +47,7 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
       .string()
       .min(1)
       .describe(
-        'Text to find inside scanned books. Wrap in double quotes for an exact-phrase match (e.g., "the spice must flow"); unquoted terms match independently and return far broader results.',
+        'Text to find inside scanned books. Wrap in double quotes for an exact-phrase match (e.g., "the spice must flow"); unquoted terms match independently and can return broader results.',
       ),
     limit: paginationLimit(10).describe(
       `Max matching items to return; values above ${INSIDE_PAGE_CEILING} apply ${INSIDE_PAGE_CEILING} when limit clamping is enabled. Each carries its own snippets, so higher values grow the response quickly — prefer 10–20.`,
@@ -62,7 +62,11 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
       ),
   }),
   output: z.object({
-    total: z.number().describe('Total matching Internet Archive items across all pages.'),
+    total: z
+      .number()
+      .describe(
+        'Hits reported by the full-text index across all pages. Count distinct ia_identifier values for unique items.',
+      ),
     offset: z.number().describe('Zero-based offset of the first returned match.'),
     matches: z
       .array(
@@ -96,7 +100,9 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
           })
           .describe('A book whose scanned text contains the query.'),
       )
-      .describe('Matching items, up to limit, ordered by relevance.'),
+      .describe(
+        'Hits with an Internet Archive identifier in relevance order. Independently ranked pages may overlap or skip items.',
+      ),
   }),
 
   errors: [
@@ -117,7 +123,7 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
     {
       reason: 'upstream_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: "Open Library's full-text search answered HTTP 200 without a result set — no hits object carrying a total.",
+      when: "Open Library's full-text search answered HTTP 200 without a result set carrying both a numeric total and a list of hits.",
       recovery:
         "Open Library's full-text search failed to answer, which says nothing about whether the passage exists — wait a few seconds and retry the same query unchanged.",
       retryable: true,
@@ -132,13 +138,13 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
       .number()
       .optional()
       .describe(
-        'Total matching items across all pages — the upstream match count, reported even when this page is empty because offset ran past the end.',
+        'Hit count reported by the index across all pages, including on a page past the end. Repeated identifiers count as separate hits.',
       ),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance for an empty page, a requested limit above the page ceiling, a page shortened to end at the 10,000-result window, or an answer the full-text index gave only in part. Absent when none applies.',
+        'Guidance on empty or overlapping pages, skipped hits, shortened requests, the 10,000-result window and partial index answers. Absent when none applies.',
       ),
   },
 
@@ -167,16 +173,25 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
       ctx,
     );
     const result = await svc.searchInside(input.query, limit, input.offset, ctx);
+    const next = result.offset + result.hitCount;
+    const end = Math.min(result.total, RESULT_WINDOW);
     const limitNotice = paginationLimitNotice(
       input.limit,
       limit,
       input.offset,
-      result.matches.length,
-      Math.min(result.total, RESULT_WINDOW),
+      result.hitCount,
+      end,
     );
-    // A shortened page that reaches the window's last row, with matches ranked past it, has no next page.
+    const skipped = result.hitCount - result.matches.length;
+    const skippedNotice = skipped
+      ? `Skipped ${skipped} ${skipped === 1 ? 'hit' : 'hits'} without an Internet Archive identifier.${!limitNotice && next < end ? ` Next offset: ${next}.` : ''}`
+      : undefined;
+    const overlapNotice =
+      result.offset > 0 && result.matches.length > 0
+        ? 'Independently ranked pages can overlap or skip items. Count distinct ia_identifier values for unique items.'
+        : undefined;
     const windowNotice =
-      limit < input.limit && input.offset + limit >= RESULT_WINDOW && result.total > RESULT_WINDOW
+      next >= RESULT_WINDOW && result.total > RESULT_WINDOW
         ? "Open Library's full-text index serves only its first 10,000 results; narrow or quote the query to reach matches ranked below them."
         : undefined;
 
@@ -187,18 +202,33 @@ export const openlibrarySearchInside = tool('openlibrary_search_inside', {
     const partialNotice = result.partial ? partialAnswerNotice(result.partial) : undefined;
     // A partial answer cannot show that no book contains the passage, and its total is a lower
     // bound, so an empty page past it cannot name the last offset either.
-    const emptyNotice =
-      result.matches.length > 0 || result.partial
-        ? undefined
-        : result.total > 0
-          ? pastEndNotice(
-              result.offset,
-              result.total,
-              `${result.total} items matched`,
-              'the query itself matched',
-            )
-          : `No scanned book contains ${escapeMarkdownInline(input.query)}. An exact-phrase query only matches the wording as printed — drop the quotes to match the terms independently, or shorten the phrase.`;
-    const notice = composeNotices(limitNotice, windowNotice, partialNotice, emptyNotice);
+    let emptyNotice: string | undefined;
+    if (!result.hitCount && !result.partial) {
+      if (result.total === 0) {
+        const advice = input.query.includes('"')
+          ? 'An exact-phrase query only matches the wording as printed — drop the quotes to match the terms independently, or shorten the phrase.'
+          : 'Try fewer or different words.';
+        emptyNotice = `The full-text index found no matches for ${escapeMarkdownInline(input.query)}. ${advice}`;
+      } else if (result.offset >= result.total) {
+        emptyNotice = emptyPageNotice(
+          result.offset,
+          result.total,
+          `the index reported ${result.total} hits`,
+          'the query itself matched',
+        );
+      } else {
+        emptyNotice =
+          'The index reported hits at this offset but returned an empty page. Please retry the same query.';
+      }
+    }
+    const notice = composeNotices(
+      limitNotice,
+      windowNotice,
+      partialNotice,
+      skippedNotice,
+      overlapNotice,
+      emptyNotice,
+    );
     if (notice) ctx.enrich.notice(notice);
 
     return { total: result.total, offset: result.offset, matches: result.matches };

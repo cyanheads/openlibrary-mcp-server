@@ -252,7 +252,10 @@ describe('openlibraryGetSubject', () => {
     expect(openlibraryGetSubject.errors).not.toContainEqual(
       expect.objectContaining({ reason: 'not_found' }),
     );
-    expect(openlibraryGetSubject.errors!.map((entry) => entry.reason)).toEqual(['invalid_subject']);
+    expect(openlibraryGetSubject.errors!.map((entry) => entry.reason)).toEqual([
+      'invalid_subject',
+      'upstream_unavailable',
+    ]);
   });
 
   it('formats subject with all fields', () => {

@@ -5,6 +5,7 @@
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { recordMetadata } from '@/mcp-server/record-metadata.js';
 import {
   AUTHOR_ID_RECOVERY,
   getOpenLibraryService,
@@ -20,6 +21,7 @@ export const openlibraryAuthorResource = resource('openlibrary://authors/{author
     author_id: z.string().describe('Open Library Author ID (e.g., OL24638A), in any case.'),
   }),
   output: z.object({
+    ...recordMetadata.shape,
     author_id: z
       .string()
       .describe(

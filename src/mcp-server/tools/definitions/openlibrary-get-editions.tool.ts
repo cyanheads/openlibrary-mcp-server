@@ -6,14 +6,15 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { appendRecordMetadata, recordMetadata } from '@/mcp-server/record-metadata.js';
 import { NO_TITLE } from '@/mcp-server/tools/heading-placeholders.js';
 import {
   applyPaginationLimit,
   composeNotices,
+  emptyPageNotice,
   PAGE_CEILING,
   paginationLimit,
   paginationLimitNotice,
-  pastEndNotice,
 } from '@/mcp-server/tools/limit-policy.js';
 import { WORK_ID_MESSAGE, WORK_ID_PATTERN } from '@/mcp-server/tools/work-id.js';
 import {
@@ -132,6 +133,13 @@ export const openlibraryGetEditions = tool('openlibrary_get_editions', {
             isbn_10: z.array(z.string()).describe('ISBN-10 identifiers.'),
             isbn_13: z.array(z.string()).describe('ISBN-13 identifiers.'),
             page_count: z.number().optional().describe('Page count. Absent when not recorded.'),
+            pagination: z
+              .string()
+              .optional()
+              .describe(
+                'Verbatim pagination statement, including leaves or plates when recorded. Independent of page_count.',
+              ),
+            ...recordMetadata.shape,
             cover_ids: z
               .array(z.number())
               .describe('Numeric cover IDs for openlibrary_get_cover_url.'),
@@ -150,7 +158,7 @@ export const openlibraryGetEditions = tool('openlibrary_get_editions', {
       .string()
       .optional()
       .describe(
-        'Guidance for a merged work ID, a requested limit above the page ceiling, or an offset past the last edition.',
+        'Guidance for a merged work ID, a requested limit above the page ceiling, or an empty page with a positive total.',
       ),
   },
   errors: [
@@ -185,8 +193,8 @@ export const openlibraryGetEditions = tool('openlibrary_get_editions', {
         : undefined,
       paginationLimitNotice(input.limit, limit, input.offset, result.editions.length, result.total),
       // The editions subresource reports an exact size, so `offset >= total` is past the last row.
-      result.total > 0 && input.offset >= result.total
-        ? pastEndNotice(
+      result.total > 0 && result.editions.length === 0
+        ? emptyPageNotice(
             input.offset,
             result.total,
             `${result.total} ${result.total === 1 ? 'edition belongs' : 'editions belong'} to ${escapeMarkdownInline(result.work_id)}`,
@@ -234,6 +242,8 @@ export const openlibraryGetEditions = tool('openlibrary_get_editions', {
       else lines.push('**Language:** []');
       if (ed.page_count != null) meta.push(`Pages: ${ed.page_count}`);
       if (meta.length) lines.push(meta.join(' | '));
+      if (ed.pagination !== undefined) lines.push(`**Pagination:** ${literal(ed.pagination)}`);
+      appendRecordMetadata(lines, ed);
       if (ed.translated_from) lines.push(`**Translated from:** ${list(ed.translated_from)}`);
       if (ed.physical_format !== undefined)
         lines.push(`**Physical format:** ${literal(ed.physical_format)}`);

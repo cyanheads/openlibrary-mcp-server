@@ -8,7 +8,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   bookSearchCriteria,
+  filterWarnings,
   findLeadingWildcard,
+  hasSubjectValue,
   isBlank,
 } from '@/services/open-library/search-criteria.js';
 import { expectLinearTime } from '../timing.js';
@@ -53,6 +55,42 @@ describe('bookSearchCriteria', () => {
           isbn: text,
         }),
       );
+    },
+    0,
+  );
+});
+
+describe('subject facets and search filters', () => {
+  it.each([...';/?:@&=+$,<>#%"{}|\\^[]`'])('ignores %j when matching a facet', (symbol) => {
+    expect(hasSubjectValue(`PLACE: ${symbol}`)).toBe(false);
+    expect(hasSubjectValue(`PLACE: ${symbol}!`)).toBe(true);
+  });
+
+  it.each(['*', 'C++', '1984', 'Ⅲ', '三', '²'])('keeps searchable terms %j', (value) => {
+    expect(filterWarnings({ title: value })).toEqual([]);
+  });
+
+  it.each(['123', '9780441478125 0441478123', '0000000000', '!!!'])(
+    'warns about ISBN %j',
+    (isbn) => {
+      expect(filterWarnings({ isbn })).toEqual([expect.stringContaining('10- or 13-digit ISBN')]);
+    },
+  );
+
+  it.each([
+    ['one long line ending in a break', (size: number) => `${'§1 x'.repeat(size / 4)}\ny`],
+    ['breaks throughout', (size: number) => '  \r\n'.repeat(size / 4)],
+    ['empty facet', (size: number) => `place:${'?'.repeat(size)}`],
+    ['nested openers', (size: number) => '<'.repeat(size)],
+    ['symbols', (size: number) => '😀'.repeat(size / 2)],
+    ['digits', (size: number) => '7'.repeat(size)],
+  ])(
+    'checks %s in linear time',
+    (_shape, make) => {
+      expectLinearTime(make, (text) => {
+        hasSubjectValue(text);
+        filterWarnings({ title: text, isbn: text });
+      });
     },
     0,
   );

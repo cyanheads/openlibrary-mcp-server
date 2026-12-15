@@ -5,6 +5,7 @@
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { recordMetadata } from '@/mcp-server/record-metadata.js';
 import { getOpenLibraryService } from '@/services/open-library/open-library-service.js';
 
 export const openlibraryWorkResource = resource('openlibrary://works/{work_id}', {
@@ -17,6 +18,7 @@ export const openlibraryWorkResource = resource('openlibrary://works/{work_id}',
     work_id: z.string().describe('Open Library Work ID (e.g., OL45804W), in any case.'),
   }),
   output: z.object({
+    ...recordMetadata.shape,
     work_id: z
       .string()
       .describe(
@@ -31,7 +33,6 @@ export const openlibraryWorkResource = resource('openlibrary://works/{work_id}',
     cover_ids: z.array(z.number()).describe('Numeric cover IDs for openlibrary_get_cover_url.'),
     author_ids: z.array(z.string()).describe('Open Library Author IDs (OL…A).'),
     created: z.string().optional().describe('ISO 8601 creation timestamp.'),
-    last_modified: z.string().optional().describe('ISO 8601 last-modified timestamp.'),
   }),
 
   errors: [

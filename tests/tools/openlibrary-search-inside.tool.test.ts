@@ -26,9 +26,11 @@ function insideResponse(
     score?: number;
   }>,
   total = hits.length,
+  timedOut = false,
 ): Response {
   return new Response(
     JSON.stringify({
+      timed_out: timedOut,
       hits: {
         total,
         max_score: hits.length ? 30.28 : null,
@@ -195,6 +197,51 @@ describe('openlibrarySearchInside', () => {
     expect(result.matches.map((m) => m.ia_identifier)).toEqual(['good']);
   });
 
+  it('preserves repeated identifiers in rank order and the exact mixed query', async () => {
+    const hits = [{ identifier: 'a' }, { identifier: 'b' }, { identifier: 'a' }];
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(insideResponse(hits, 8));
+    const query = '"Darwin Wallace" evolution';
+    const result = await runToolContract(openlibrarySearchInside, { query, limit: 3 });
+    expect(new URL(String(spy.mock.calls[0]?.[0])).searchParams.get('q')).toBe(query);
+    expect(result.structuredContent).toMatchObject({
+      total: 8,
+      totalCount: 8,
+      matches: [{ ia_identifier: 'a' }, { ia_identifier: 'b' }, { ia_identifier: 'a' }],
+    });
+    expect(textOf(result)).toMatch(/identifier:\*\* a.*identifier:\*\* b.*identifier:\*\* a/s);
+    expect(result.structuredContent).not.toHaveProperty('notice');
+  });
+
+  it.each(['Darwin Wallace', '"Darwin Wallace"', '"Darwin Wallace" evolution'])(
+    'disables implicit quoting and preserves %s with its page',
+    async (query) => {
+      const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(insideResponse([], 0));
+      const result = await runToolContract(openlibrarySearchInside, { query, limit: 3, offset: 1 });
+      const params = new URL(String(spy.mock.calls[0]?.[0])).searchParams;
+      expect(Object.fromEntries(params)).toMatchObject({
+        q: query,
+        limit: '3',
+        offset: '1',
+        phrase: 'false',
+      });
+      const notice = (result.structuredContent as { notice: string }).notice;
+      expect(notice).toContain(query);
+      expect(notice.includes('drop the quotes')).toBe(query.includes('"'));
+      expect(textOf(result)).toContain(notice);
+    },
+  );
+
+  it('suggests different terms for an unquoted zero with escaped Markdown', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(insideResponse([]));
+    const result = await runToolContract(openlibrarySearchInside, { query: '*white* whale' });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(notice).toContain('\\*white\\* whale');
+    expect(notice).toContain('fewer or different words');
+    expect(notice).toContain('The full-text index found no matches');
+    expect(notice).not.toContain('quotes');
+    expect(textOf(result)).toContain(notice);
+  });
+
   it('treats a zero-match query as an empty result with a broadening notice', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(insideResponse([], 0));
 
@@ -204,7 +251,7 @@ describe('openlibrarySearchInside', () => {
 
     expect(result.structuredContent).toMatchObject({ total: 0, matches: [] });
     const notice =
-      'No scanned book contains "zzqqxx nonsense phrase". An exact-phrase query only matches the wording as printed — drop the quotes to match the terms independently, or shorten the phrase.';
+      'The full-text index found no matches for "zzqqxx nonsense phrase". An exact-phrase query only matches the wording as printed — drop the quotes to match the terms independently, or shorten the phrase.';
     expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
     expect(textOf(result)).toContain(notice);
   });
@@ -216,7 +263,7 @@ describe('openlibrarySearchInside', () => {
 
     expect(result.structuredContent).toMatchObject({ total: 52, offset: 5000, matches: [] });
     const notice =
-      'Offset 5000 is past the end of the result set — 52 items matched, so the last offset that returns a result is 51. Retry with a lower offset; the query itself matched.';
+      'Offset 5000 is past the end of the result set — the index reported 52 hits, so the last offset that returns a result is 51. Retry with a lower offset; the query itself matched.';
     expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
     expect(textOf(result)).toContain(notice);
   });
@@ -491,7 +538,7 @@ describe('openlibrarySearchInside — the 10,000-result window', () => {
     });
     expect(sent().get('limit')).toBe('100');
     expect((result.structuredContent as { notice: string }).notice).toBe(
-      "Requested limit 101; applied limit 100. Open Library's full-text index serves only its first 10,000 results; narrow or quote the query to reach matches ranked below them.",
+      "Requested limit 101; applied limit 100. Open Library's full-text index serves only its first 10,000 results; narrow or quote the query to reach matches ranked below them. Independently ranked pages can overlap or skip items. Count distinct ia_identifier values for unique items.",
     );
   });
 
@@ -510,7 +557,9 @@ describe('openlibrarySearchInside — the 10,000-result window', () => {
       });
       expect(sent().get('limit')).toBe('100');
       const notice = (result.structuredContent as { notice: string }).notice;
-      expect(notice).toBe(`Requested limit ${requested}; applied limit 100. Next offset: ${next}.`);
+      expect(notice).toBe(
+        `Requested limit ${requested}; applied limit 100. Next offset: ${next}.${offset ? ' Independently ranked pages can overlap or skip items. Count distinct ia_identifier values for unique items.' : ''}`,
+      );
       expect(textOf(result)).toContain(notice);
     },
   );
@@ -524,19 +573,112 @@ describe('openlibrarySearchInside — the 10,000-result window', () => {
     });
     expect(sent().get('limit')).toBe('50');
     expect((result.structuredContent as { notice: string }).notice).toBe(
-      'Requested limit 100; applied limit 50. Offset 9950 is past the end of the result set — 525 items matched, so the last offset that returns a result is 524. Retry with a lower offset; the query itself matched.',
+      'Requested limit 100; applied limit 50. Offset 9950 is past the end of the result set — the index reported 525 hits, so the last offset that returns a result is 524. Retry with a lower offset; the query itself matched.',
     );
   });
 
-  it('leaves a page that ends exactly at the window alone', async () => {
-    fetchSpy.mockResolvedValue(insideResponse(hits(10), 719_290));
+  it.each([
+    [9999, 1],
+    [9990, 10],
+    [9900, 100],
+  ])('warns on an exact window fit at %i without a clamp', async (offset, limit) => {
+    fetchSpy.mockResolvedValue(insideResponse(hits(limit), 719_290));
     const result = await runToolContract(openlibrarySearchInside, {
       query: 'whale',
-      offset: 9990,
-      limit: 10,
+      offset,
+      limit,
     });
-    expect(sent().get('limit')).toBe('10');
-    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(sent().get('limit')).toBe(String(limit));
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(notice).toContain('first 10,000 results');
+    expect(notice).not.toMatch(/applied limit|Next offset/);
+    expect(textOf(result)).toContain(notice);
+  });
+
+  it.each([
+    [9999, 10_000],
+    [9998, 9999],
+    [9998, 10_001],
+  ])('warns about ranking alone at offset %i with total %i', async (offset, total) => {
+    fetchSpy.mockResolvedValue(insideResponse(hits(1), total));
+    const result = await runToolContract(openlibrarySearchInside, {
+      query: 'whale',
+      offset,
+      limit: 1,
+    });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(notice).toContain('overlap or skip');
+    expect(notice).toContain('distinct ia_identifier');
+    expect(notice).not.toMatch(/10,000|applied limit/);
+    expect(textOf(result)).toContain(notice);
+  });
+
+  it.each([
+    [0, 100],
+    [0, 101],
+    [9900, 101],
+  ])('advances over a missing identifier at offset %i with limit %i', async (offset, limit) => {
+    fetchSpy.mockResolvedValue(insideResponse([...hits(99), {}], 12_000));
+    const result = await runToolContract(openlibrarySearchInside, {
+      query: 'whale',
+      offset,
+      limit,
+    });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(result.structuredContent).toMatchObject({ total: 12_000, totalCount: 12_000 });
+    expect(result.structuredContent).toHaveProperty('matches.length', 99);
+    expect(notice).toContain('Skipped 1 hit');
+    expect(notice.match(/Next offset: \d+/g) ?? []).toEqual(
+      offset === 0 ? ['Next offset: 100'] : [],
+    );
+    expect(notice.includes('overlap')).toBe(offset > 0);
+    expect(textOf(result)).toContain(notice);
+  });
+
+  it('distinguishes an unidentified page from a past-end or zero-hit page', async () => {
+    fetchSpy.mockResolvedValue(insideResponse([{}, { identifier: '  ' }], 52));
+    const result = await runToolContract(openlibrarySearchInside, {
+      query: 'whale',
+      offset: 4,
+      limit: 2,
+    });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(result.structuredContent).toMatchObject({ total: 52, matches: [] });
+    expect(notice).toContain('Skipped 2 hits');
+    expect(notice).toContain('Next offset: 6');
+    expect(notice).not.toMatch(/past the end|No scanned|overlap/);
+    expect(textOf(result)).toContain(notice);
+  });
+
+  it('does not claim past-end or suggest the same offset on an empty intermediate page', async () => {
+    fetchSpy.mockResolvedValue(insideResponse([], 52));
+    const result = await runToolContract(openlibrarySearchInside, {
+      query: 'whale',
+      offset: 4,
+      limit: 101,
+    });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(notice).toContain('retry');
+    expect(notice).not.toMatch(/past the end|Next offset|overlap/);
+    expect(textOf(result)).toContain(notice);
+  });
+
+  it('composes a partial result with overlap, window and clamp guidance', async () => {
+    fetchSpy.mockResolvedValue(insideResponse(hits(1), 12_000, true));
+    const result = await runToolContract(openlibrarySearchInside, {
+      query: 'whale',
+      offset: 9999,
+      limit: 2,
+    });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    for (const phrase of [
+      'only in part',
+      'overlap or skip',
+      'first 10,000 results',
+      'applied limit 1',
+    ])
+      expect(notice).toContain(phrase);
+    expect(textOf(result)).toContain(notice);
   });
 
   it.each([10_000, 10_001, 800_000])(
@@ -593,14 +735,14 @@ describe('openlibrarySearchInside — a 200 without a result set', () => {
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({ total: 0, offset: 0, matches: [] });
     const notice = (result.structuredContent as { notice?: string }).notice;
-    expect(notice).toContain('No scanned book contains "zzqqxx nonsense phrase"');
+    expect(notice).toContain('The full-text index found no matches for "zzqqxx nonsense phrase"');
     expect(textOf(result)).toContain(notice as string);
   });
 
   it('escapes the query inside the no-match notice on both surfaces', async () => {
     fetchSpy.mockResolvedValue(insideResponse([], 0));
     const result = await runToolContract(openlibrarySearchInside, { query: '"*white* whale"' });
-    const expected = 'No scanned book contains "\\*white\\* whale"';
+    const expected = 'The full-text index found no matches for "\\*white\\* whale"';
     expect((result.structuredContent as { notice: string }).notice).toContain(expected);
     expect(textOf(result)).toContain(expected);
   });
@@ -613,6 +755,9 @@ describe('openlibrarySearchInside — a 200 without a result set', () => {
     ['a string hits', { hits: 'unavailable' }],
     ['an array hits', { hits: [] }],
     ['a hits object with no total', { hits: { hits: [] } }],
+    ['a total with no page', { hits: { total: 42 } }],
+    ['a malformed page', { hits: { total: 0, hits: {} } }],
+    ['a negative total', { hits: { total: -1, hits: [] } }],
     ['a hits object with a non-numeric total', { hits: { total: 'many', hits: [] } }],
   ])(
     'fails %s as upstream_unavailable on both surfaces, with no no-match notice',

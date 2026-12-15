@@ -4,7 +4,7 @@
  */
 
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openlibrarySearchAuthors } from '@/mcp-server/tools/definitions/openlibrary-search-authors.tool.js';
 import { initOpenLibraryService } from '@/services/open-library/open-library-service.js';
 
@@ -23,6 +23,40 @@ const MOCK_AUTHOR = {
 describe('openlibrarySearchAuthors', () => {
   beforeEach(() => {
     initOpenLibraryService();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('labels indexed counts and composes one bibliography notice with the clamp on both surfaces', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        numFound: 33,
+        docs: [
+          { key: 'OL1A', work_count: 4 },
+          { key: 'OL2A', work_count: 0 },
+          { key: 'OL3A', work_count: 0 },
+        ],
+      }),
+    );
+    const result = await runToolContract(openlibrarySearchAuthors, {
+      query: 'Butler',
+      offset: 30,
+      limit: 2501,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(result.structuredContent).toMatchObject({
+      authors: [{ work_count: 4 }, { work_count: 0 }, { work_count: 0 }],
+    });
+    const text = JSON.stringify(result.content);
+    expect(text.match(/Indexed works: \d/g)).toEqual([
+      'Indexed works: 4',
+      'Indexed works: 0',
+      'Indexed works: 0',
+    ]);
+    for (const output of [JSON.stringify(result.structuredContent), text]) {
+      expect(output.match(/openlibrary_get_author_works/g)).toHaveLength(1);
+      expect(output).toContain('Requested limit 2501; applied limit 2500.');
+      expect(output).not.toContain('Next offset');
+    }
   });
 
   it('characterizes a populated page without changing totals or offset', async () => {
@@ -46,17 +80,18 @@ describe('openlibrarySearchAuthors', () => {
     const spy = vi.spyOn(svc, 'searchAuthors').mockResolvedValueOnce({ total: 3, authors: [] });
     const ctx = createMockContext({ errors: openlibrarySearchAuthors.errors });
     const result = await openlibrarySearchAuthors.handler(
-      openlibrarySearchAuthors.input.parse({ query: 'name', limit: 1001, offset: 20 }),
+      openlibrarySearchAuthors.input.parse({ query: 'name', limit: 2501, offset: 20 }),
       ctx,
     );
-    expect(spy).toHaveBeenCalledExactlyOnceWith('name', 1000, 20, ctx);
+    expect(spy).toHaveBeenCalledExactlyOnceWith('name', 2500, 20, ctx);
     expect(result).toEqual({ total: 3, offset: 20, authors: [] });
     expect(getEnrichment(ctx).notice).toContain('past the end');
-    expect(getEnrichment(ctx).notice).toContain('Requested limit 1001; applied limit 1000.');
+    expect(getEnrichment(ctx).notice).toContain('Requested limit 2501; applied limit 2500.');
+    expect(getEnrichment(ctx).notice).not.toContain('openlibrary_get_author_works');
     expect(getEnrichment(ctx).notice).not.toContain('Next offset');
   });
 
-  it('serves a 1000-row page unclamped and names that ceiling in the limit description', async () => {
+  it('serves a 2500-row page unclamped and names that ceiling in the limit description', async () => {
     const svc = (
       await import('@/services/open-library/open-library-service.js')
     ).getOpenLibraryService();
@@ -65,13 +100,13 @@ describe('openlibrarySearchAuthors', () => {
       .mockResolvedValueOnce({ total: 3000, authors: [MOCK_AUTHOR] });
     const ctx = createMockContext({ errors: openlibrarySearchAuthors.errors });
     await openlibrarySearchAuthors.handler(
-      openlibrarySearchAuthors.input.parse({ query: 'name', limit: 1000 }),
+      openlibrarySearchAuthors.input.parse({ query: 'name', limit: 2500 }),
       ctx,
     );
-    expect(spy).toHaveBeenCalledExactlyOnceWith('name', 1000, 0, ctx);
+    expect(spy).toHaveBeenCalledExactlyOnceWith('name', 2500, 0, ctx);
     expect(getEnrichment(ctx)).not.toHaveProperty('notice');
     expect(openlibrarySearchAuthors.input.shape.limit.description).toContain(
-      'values above 1000 apply 1000',
+      'values above 2500 apply 2500',
     );
   });
 
@@ -107,22 +142,22 @@ describe('openlibrarySearchAuthors', () => {
       .mockResolvedValueOnce({ total: 300, authors: [MOCK_AUTHOR] });
     const result = await runToolContract(openlibrarySearchAuthors, {
       query: 'name',
-      limit: 2500,
+      limit: 2501,
       offset: 40,
     });
     expect(result.isError).toBeFalsy();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.slice(0, 3)).toEqual(['name', 1000, 40]);
+    expect(spy.mock.calls[0]?.slice(0, 3)).toEqual(['name', 2500, 40]);
     expect(result.structuredContent).toMatchObject({
       total: 300,
       offset: 40,
       authors: [MOCK_AUTHOR],
-      notice: 'Requested limit 2500; applied limit 1000. Next offset: 41.',
+      notice: 'Requested limit 2501; applied limit 2500. Next offset: 41.',
     });
     const text = result.content
       .flatMap((block) => (block.type === 'text' ? [block.text] : []))
       .join('\n');
-    expect(text).toContain('Requested limit 2500; applied limit 1000. Next offset: 41.');
+    expect(text).toContain('Requested limit 2501; applied limit 2500. Next offset: 41.');
     expect(text).toContain('F. Scott Fitzgerald');
   });
 

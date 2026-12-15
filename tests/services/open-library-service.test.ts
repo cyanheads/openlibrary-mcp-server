@@ -22,6 +22,7 @@ import { openlibraryGetAuthor } from '@/mcp-server/tools/definitions/openlibrary
 import { openlibraryGetAuthorWorks } from '@/mcp-server/tools/definitions/openlibrary-get-author-works.tool.js';
 import { openlibraryGetEdition } from '@/mcp-server/tools/definitions/openlibrary-get-edition.tool.js';
 import { openlibraryGetEditions } from '@/mcp-server/tools/definitions/openlibrary-get-editions.tool.js';
+import { openlibraryGetSubject } from '@/mcp-server/tools/definitions/openlibrary-get-subject.tool.js';
 import { openlibraryGetWork } from '@/mcp-server/tools/definitions/openlibrary-get-work.tool.js';
 import { openlibrarySearchBooks } from '@/mcp-server/tools/definitions/openlibrary-search-books.tool.js';
 import {
@@ -998,6 +999,8 @@ describe('OpenLibraryService — searchBooks availability mapping', () => {
 
   it('keeps every schema key of a complete object and drops the rest', async () => {
     expect(await availabilityFor(COMPLETE)).toEqual({
+      ia_identifier: 'jrrtolkienshobbi0000unse',
+      is_printdisabled: true,
       status: 'borrow_available',
       available_to_browse: true,
       available_to_borrow: false,
@@ -1013,6 +1016,7 @@ describe('OpenLibraryService — searchBooks availability mapping', () => {
   // A `false` default would state the opposite of `status: "open"`.
   it('omits the booleans Open Library nulled rather than defaulting them to false', async () => {
     expect(await availabilityFor(NULL_BOOLEANS)).toEqual({
+      ia_identifier: 'lp_moby-dick-or-the-whale-by-herman-melville_herman-melville-louis-zorich',
       status: 'open',
       is_previewable: true,
       is_restricted: false,
@@ -1020,12 +1024,31 @@ describe('OpenLibraryService — searchBooks availability mapping', () => {
   });
 
   // The IA lookup itself failed, so the flags that ride along are not facts.
-  it('keeps only the status of a status "error" object', async () => {
-    expect(await availabilityFor(ERROR_STATUS)).toEqual({ status: 'error' });
+  it('keeps the failed scan identifier but no loan flags', async () => {
+    expect(await availabilityFor(ERROR_STATUS)).toEqual({
+      status: 'error',
+      ia_identifier: 'calculusmadeeasy00thom_850',
+    });
+  });
+
+  it.each([null, 12, '', '   '])('omits invalid scan evidence %j', async (value) => {
+    expect(
+      await availabilityFor({ status: 'open', identifier: value, is_printdisabled: value }),
+    ).toEqual({ status: 'open' });
+  });
+
+  it('does not report blank status, edition or failed scan identifiers', async () => {
+    expect(await availabilityFor({ status: ' ', openlibrary_edition: '\t' })).toEqual({
+      status: 'unknown',
+    });
+    expect(await availabilityFor({ status: 'error', identifier: '  ' })).toEqual({
+      status: 'error',
+    });
   });
 
   it('omits a null openlibrary_edition and keeps the booleans', async () => {
     expect(await availabilityFor(EDITION_NULL_ONLY)).toEqual({
+      ia_identifier: 'bwb_P9-CDP-811',
       status: 'borrow_available',
       available_to_browse: true,
       available_to_borrow: false,
@@ -1077,14 +1100,20 @@ describe('OpenLibraryService — searchBooks availability mapping', () => {
     expect(works).toHaveLength(shapes.length);
     expect(works.map((w) => w.availability)).toEqual([
       expect.objectContaining({ status: 'borrow_available', is_restricted: true }),
-      { status: 'open', is_previewable: true, is_restricted: false },
-      { status: 'error' },
+      {
+        status: 'open',
+        is_previewable: true,
+        is_restricted: false,
+        ia_identifier: 'lp_moby-dick-or-the-whale-by-herman-melville_herman-melville-louis-zorich',
+      },
+      { status: 'error', ia_identifier: 'calculusmadeeasy00thom_850' },
       expect.not.objectContaining({ openlibrary_edition: expect.anything() }),
       null,
       null,
     ]);
     const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
-    expect(text).toContain('**Availability:** Status: error\n');
+    expect(text).toContain('**Availability:** Status: error | IA: calculusmadeeasy00thom_850\n');
+    expect(text).toContain('Print disabled: true');
     expect(text).toContain('**Availability:** Status: open | Preview: true | Restricted: false');
     expect(text).toContain('No availability returned');
     expect(text).not.toContain('null');
@@ -1102,6 +1131,64 @@ describe('OpenLibraryService — searchBooks availability mapping', () => {
  * availability; a keyed `/search.json` lookup does, by exact work key.
  */
 describe('OpenLibraryService — searchBooks keyed availability lookup', () => {
+  it('joins standalone editions on their exact index key, including on a retry', async () => {
+    vi.useFakeTimers();
+    let attempt = 0;
+    const fetchSpy = serveSearch(
+      [
+        pageDoc('OL7524720M', { ia: ['first', 'checked'] }),
+        pageDoc('OL2W'),
+        pageDoc('OL3M'),
+        pageDoc('OL4A', { ia: ['invalid'] }),
+      ],
+      () =>
+        lookupResponse([
+          [
+            'OL7524720M',
+            attempt++
+              ? { status: 'private', identifier: 'checked', is_printdisabled: false }
+              : null,
+          ],
+        ]),
+    );
+    const result = await settle(() =>
+      runToolContract(openlibrarySearchBooks, { isbn: '0441075746', include_availability: true }),
+    );
+    expect(result.structuredContent).toMatchObject({
+      total: 4,
+      offset: 0,
+      works: [
+        {
+          work_id: 'OL7524720M',
+          edition_id: 'OL7524720M',
+          matching_edition: { edition_id: 'OL7524720M' },
+          availability: { status: 'private', ia_identifier: 'checked', is_printdisabled: false },
+        },
+        { work_id: 'OL2W' },
+        { edition_id: 'OL3M', availability: null },
+        { work_id: 'OL4A' },
+      ],
+    });
+    expect(
+      openlibrarySearchBooks.output.parse(result.structuredContent).works[1],
+    ).not.toHaveProperty('edition_id');
+    expect(sentRequests(fetchSpy).lookups.map((url) => new URL(url).searchParams.get('q'))).toEqual(
+      ['key:("/works/OL7524720M")', 'key:("/works/OL7524720M")'],
+    );
+    const text = result.content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('\n');
+    for (const part of [
+      '**Edition ID:** OL7524720M',
+      'openlibrary_get_edition',
+      'id_type: "olid"',
+      '**Work ID:** OL2W',
+      'Print disabled: false',
+      'IA: checked',
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain('**Work ID:** OL7524720M');
+  });
   beforeEach(() => {
     initOpenLibraryService();
   });
@@ -1240,12 +1327,15 @@ describe('OpenLibraryService — searchBooks keyed availability lookup', () => {
 
   // Only an OLID-shaped key is spliced into the quoted query, so a key carrying a quote never reaches it.
   it('leaves a work with an IA item but no OLID key out of the lookup, as none returned', async () => {
-    const fetchSpy = serveSearch([
-      pageDoc('OL1W', { ia: ['item1'] }),
-      pageDoc('OL4W" OR "x', { ia: ['item4'] }),
-      { ...pageDoc('OL5W', { ia: ['item5'] }), key: undefined },
-      pageDoc('OL3W', { ia: ['item3'] }),
-    ]);
+    const fetchSpy = serveSearch(
+      [
+        pageDoc('OL1W', { ia: ['item1'] }),
+        pageDoc('OL4W" OR "x', { ia: ['item4'] }),
+        { ...pageDoc('OL5W', { ia: ['item5'] }), key: undefined },
+        pageDoc('OL3W', { ia: ['item3'] }),
+      ],
+      () => lookupResponse([['OL1W'], ['OL3W']]),
+    );
 
     const result = await getOpenLibraryService().searchBooks(
       { query: 'whales', limit: 4, offset: 0, include_availability: true },
@@ -1277,6 +1367,37 @@ describe('OpenLibraryService — searchBooks keyed availability lookup', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(result.works.map((w) => w.availability)).toEqual([null, null]);
     expect(result.availabilityUnknown).toBeUndefined();
+  });
+
+  it('reports only missing lookup rows as unknown and ignores unsolicited keys', async () => {
+    vi.useFakeTimers();
+    const spy = serveSearch(
+      ['OL1W', 'OL2M', 'OL3W'].map((id) => pageDoc(id, { ia: [id] })),
+      () => lookupResponse([['OL1W'], ['OL3W', { status: 'open' }], ['OL4W', null]]),
+    );
+    const result = await settle(() =>
+      runToolContract(openlibrarySearchBooks, { query: 'history', include_availability: true }),
+    );
+    expect(result.structuredContent).toMatchObject({
+      works: [
+        { work_id: 'OL1W', availability: null },
+        { work_id: 'OL2M', availability: null },
+        { work_id: 'OL3W', availability: { status: 'open' } },
+      ],
+      notice: expect.stringContaining('Availability is unknown for work OL2M:'),
+    });
+    expect(JSON.stringify(result.content)).toContain('Availability is unknown for work OL2M:');
+    expect(sentRequests(spy).lookups).toHaveLength(1);
+  });
+
+  it('skips blank catalog scan identifiers when deciding which records to check', async () => {
+    const spy = serveSearch([pageDoc('OL1M', { ia: [' ', ''] })]);
+    const result = await getOpenLibraryService().searchBooks(
+      { query: 'history', limit: 10, offset: 0, include_availability: true },
+      createMockContext(),
+    );
+    expect(result.works[0]).toMatchObject({ ia_identifiers: [], availability: null });
+    expect(sentRequests(spy).lookups).toEqual([]);
   });
 
   it('splits a 1000-row page into lookups of at most 100 keys and joins each on key', async () => {
@@ -1324,7 +1445,7 @@ describe('OpenLibraryService — searchBooks keyed availability lookup', () => {
           : null;
       expect(work.availability).toEqual(expected);
     }
-    expect(result.availabilityUnknown).toBeUndefined();
+    expect(result.availabilityUnknown).toEqual([...omitted]);
   });
 
   it('keeps at most three lookups in flight, and reaches three', async () => {
@@ -1486,7 +1607,6 @@ describe('OpenLibraryService — searchBooks keyed availability lookup', () => {
     expect(result.availabilityUnknown).toEqual(['OL1W']);
   });
 
-  // Only the first answer's omission means "none returned"; the re-ask was about a work known to have a scan.
   it('reports a work the re-ask leaves out of its answer as unknown, not as none', async () => {
     vi.useFakeTimers();
     let calls = 0;
@@ -1916,7 +2036,7 @@ describe('OpenLibraryService — searchBooks availability lookup, remaining stat
     expect(call.state.elapsedMs).toBe(RETRY_DEADLINE_MS);
   });
 
-  it('maps a work the lookup answer leaves out to null without naming it unknown', async () => {
+  it('names an omitted work as unknown without losing the other lookup results', async () => {
     serveSearch([pageDoc('OL1W', { ia: ['item1'] }), pageDoc('OL2W', { ia: ['item2'] })], () =>
       lookupResponse([['OL2W', { status: 'open' }]]),
     );
@@ -1927,7 +2047,7 @@ describe('OpenLibraryService — searchBooks availability lookup, remaining stat
     );
 
     expect(result.works.map((w) => w.availability)).toEqual([null, { status: 'open' }]);
-    expect(result.availabilityUnknown).toBeUndefined();
+    expect(result.availabilityUnknown).toEqual(['OL1W']);
   });
 });
 
@@ -2004,6 +2124,110 @@ describe('OpenLibraryService — getSubject', () => {
     expect(result.works).toEqual([]);
     expect(result.subject_key).toBe('zzznotarealsubjectzzz');
   });
+
+  it('keeps standalone subject rows and sparse catalog evidence without lending status', async () => {
+    const fetchSpy = mockFetchRoutes({
+      '/subjects/': {
+        name: 'award:hugo award=novel',
+        work_count: 4,
+        works: [
+          {
+            key: '/works/OL1M',
+            first_publish_year: 1950,
+            ia: 'scan*id',
+            public_scan: false,
+            has_fulltext: true,
+            lending_edition: 'OL1M',
+            availability: { status: 'private' },
+          },
+          {
+            key: '/works/OL2W',
+            first_publish_year: null,
+            ia: ' \t',
+            public_scan: true,
+            has_fulltext: false,
+            lending_edition: '  ',
+          },
+          {
+            key: '/works/OL3W',
+            first_publish_year: '2000',
+            ia: 3,
+            public_scan: 'false',
+            has_fulltext: null,
+            lending_edition: false,
+          },
+          { key: '/works/OL4W', ia: null, lending_edition: '' },
+        ],
+      },
+    });
+    const result = await runToolContract(openlibraryGetSubject, {
+      subject: 'award:hugo_award=novel',
+    });
+    const base = { title: '', author_names: [], edition_count: 0 };
+    expect(openlibraryGetSubject.output.parse(result.structuredContent).works).toEqual([
+      {
+        ...base,
+        work_id: 'OL1M',
+        edition_id: 'OL1M',
+        first_publish_year: 1950,
+        ia_identifier: 'scan*id',
+        public_scan: false,
+        has_fulltext: true,
+        lending_edition: 'OL1M',
+      },
+      { ...base, work_id: 'OL2W', public_scan: true, has_fulltext: false },
+      { ...base, work_id: 'OL3W' },
+      { ...base, work_id: 'OL4W' },
+    ]);
+    const text = result.content
+      .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+      .join('\n');
+    for (const part of [
+      '**Edition ID:** OL1M',
+      'openlibrary_get_edition',
+      'id_type: "olid"',
+      '1950',
+      'scan\\*id',
+      'Public scan: false',
+      'Has full text: false',
+      'Lending edition: OL1M',
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain('private');
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, null, -1, '0', 0.5])(
+    'does not cache or report an invalid subject count %j as zero',
+    async (work_count) => {
+      const spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          Response.json({ work_count, works: work_count === null ? [] : [{ key: '/works/OL1W' }] }),
+        )
+        .mockResolvedValueOnce(Response.json({ work_count: 1, works: [{ key: '/works/OL2W' }] }));
+      const call = () => runToolContract(openlibraryGetSubject, { subject: 'art' });
+      const first = await call();
+      expect(first.isError).toBe(true);
+      expect(first.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: {
+            reason: 'upstream_unavailable',
+            retryable: true,
+            recovery: { hint: expect.stringContaining('retry') },
+          },
+        },
+      });
+      expect(JSON.stringify(first.content)).toContain('retry');
+      for (let i = 0; i < 2; i++)
+        expect((await call()).structuredContent).toMatchObject({
+          work_count: 1,
+          works: [{ work_id: 'OL2W' }],
+        });
+      expect(spy).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('normalizes case and spacing into the requested subject key', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>

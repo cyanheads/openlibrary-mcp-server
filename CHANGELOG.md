@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.4](changelog/0.4.x/0.4.4.md) — 2026-12-14
+
+Catalog records show which revision you fetched, and live availability identifies the scan Open Library checked.
+
 ## [0.4.3](changelog/0.4.x/0.4.3.md) — 2026-12-13
 
 Edition lists now show each edition’s own author IDs. Author lookups distinguish invalid input from missing records.

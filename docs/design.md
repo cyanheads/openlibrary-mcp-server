@@ -91,9 +91,10 @@ Every request runs through one fetch path: `fetchWithTimeout` inside `withRetry`
 | Work and author records, every merge-redirect hop | 24 h | the body has `key` and no `error` |
 | Bibkeys (`/api/books.json`) | 24 h | every requested bibkey resolved (`details.key` present) |
 | Editions page, author works page | 1 h | `entries` is non-empty |
-| Book search page, author search | 15 min | `docs` is non-empty |
-| Subject | 15 min | `works` is non-empty |
-| Full-text search | 1 h | `hits` is non-empty with a numeric `hits.total`, `timed_out` is not true, and `_shards.failed` is 0 |
+| Book search | 15 min | `docs` is non-empty |
+| Author search | 15 min | `docs` is non-empty, with valid counts for `numFound` and every author’s `work_count` |
+| Subject | 15 min | `works` is a non-empty list of records and `work_count` is a positive safe integer |
+| Full-text search | 1 h | `hits.hits` is non-empty, `hits.total` is a nonnegative safe integer, `timed_out` is not true, and `_shards.failed` is 0 |
 | Availability lookup (`include_availability`) | never | it is live lending state |
 
 - **Never stored:** a 404, a record carrying `error`, any 5xx, an HTML page, a non-JSON body, an empty page, a partly resolved bibkeys map (Open Library answers `{}` when its own processing fails, so a later request can resolve what this one missed), a timed-out or shard-short full-text answer.
@@ -134,7 +135,7 @@ Each step is independently testable via real API responses.
 
 ## Domain Mapping
 
-The Open Library data model has two key entity types agents need to navigate:
+Agents navigate three Open Library record types.
 
 | Entity | ID Pattern | Description |
 |:-------|:-----------|:------------|
@@ -251,7 +252,7 @@ Text and structured output preserve the same complete domain values, without tex
 
 For book and author searches, complete full-text answers, subjects and editions, an empty page at or past a positive total names the last matching offset. An unexpected empty page below that total calls for retrying the same page. Neither case offers a continuation. `openlibrary_get_author_works` makes no last-offset claim: Open Library's author-works total can exceed the rows it serves, so its notice states the reported total and that the list can end before it.
 
-The server omits blank criteria and sends nonblank values untrimmed, stripping ISBN hyphens. A nonblank ISBN that would disappear fails locally as `unsearchable_filter`. A search with no criteria fails as `no_search_criteria`. A symbol-only field filter or an unusual ISBN can still match, so the server forwards it and warns about interpretation.
+The server omits blank criteria and sends nonblank values untrimmed, stripping ISBN hyphens. A nonblank ISBN that would disappear fails locally as `unsearchable_filter`. A search with no criteria fails as `no_search_criteria`. Book search forwards unusual ISBNs with a warning. It also warns when a nonblank `title`, `author`, `subject` or `publisher` contains no Unicode letter, number or `*`.
 
 The published `openlibrary-guide` is delivered through MCP skill discovery and `skill://` resources. It covers edition evidence, identifier chains, sparse metadata, passage search, and recovery decisions.
 

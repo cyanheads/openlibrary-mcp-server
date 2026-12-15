@@ -1,6 +1,6 @@
 # openlibrary-mcp-server - Directory Structure
 
-Generated on: 2026-12-13 20:52:28
+Generated on: 2026-12-15 05:40:40
 
 ```text
 openlibrary-mcp-server/
@@ -153,21 +153,23 @@ openlibrary-mcp-server/
 │   │   │   └── definitions/
 │   │   │       ├── openlibrary-author.resource.ts
 │   │   │       └── openlibrary-work.resource.ts
-│   │   └── tools/
-│   │       ├── definitions/
-│   │       │   ├── openlibrary-get-author-works.tool.ts
-│   │       │   ├── openlibrary-get-author.tool.ts
-│   │       │   ├── openlibrary-get-cover-url.tool.ts
-│   │       │   ├── openlibrary-get-edition.tool.ts
-│   │       │   ├── openlibrary-get-editions.tool.ts
-│   │       │   ├── openlibrary-get-subject.tool.ts
-│   │       │   ├── openlibrary-get-work.tool.ts
-│   │       │   ├── openlibrary-search-authors.tool.ts
-│   │       │   ├── openlibrary-search-books.tool.ts
-│   │       │   └── openlibrary-search-inside.tool.ts
-│   │       ├── heading-placeholders.ts
-│   │       ├── limit-policy.ts
-│   │       └── work-id.ts
+│   │   ├── tools/
+│   │   │   ├── definitions/
+│   │   │   │   ├── openlibrary-get-author-works.tool.ts
+│   │   │   │   ├── openlibrary-get-author.tool.ts
+│   │   │   │   ├── openlibrary-get-cover-url.tool.ts
+│   │   │   │   ├── openlibrary-get-edition.tool.ts
+│   │   │   │   ├── openlibrary-get-editions.tool.ts
+│   │   │   │   ├── openlibrary-get-subject.tool.ts
+│   │   │   │   ├── openlibrary-get-work.tool.ts
+│   │   │   │   ├── openlibrary-search-authors.tool.ts
+│   │   │   │   ├── openlibrary-search-books.tool.ts
+│   │   │   │   └── openlibrary-search-inside.tool.ts
+│   │   │   ├── heading-placeholders.ts
+│   │   │   ├── index-identity.ts
+│   │   │   ├── limit-policy.ts
+│   │   │   └── work-id.ts
+│   │   └── record-metadata.ts
 │   ├── services/
 │   │   └── open-library/
 │   │       ├── language-codes.ts
@@ -191,8 +193,10 @@ openlibrary-mcp-server/
 │   │   ├── language-codes.test.ts
 │   │   ├── open-library-fetch-policy.test.ts
 │   │   ├── open-library-service.test.ts
+│   │   ├── record-metadata.test.ts
 │   │   ├── response-cache.test.ts
-│   │   └── search-criteria.test.ts
+│   │   ├── search-criteria.test.ts
+│   │   └── search-ratings.test.ts
 │   ├── tools/
 │   │   ├── empty-heading-placeholders.tool.test.ts
 │   │   ├── limit-policy.test.ts

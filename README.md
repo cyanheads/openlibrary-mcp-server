@@ -57,19 +57,21 @@ Both resources mirror data also available via `openlibrary_get_work` and `openli
 
 ## Capability reference
 
-Paginated tools return at most 1,000 rows per call, except `openlibrary_search_inside` at 100. Larger positive integer limits are clamped with a notice showing the applied limit and, when a later page exists, the next offset. `OPENLIBRARY_CLAMP_LIMITS=false` restores schema rejection above 100 rows. Text and structured output carry the same complete domain data, including arrays and numeric precision.
+Paginated tools return at most 1,000 rows per call, except `openlibrary_search_authors` at 2,500 and `openlibrary_search_inside` at 100. Larger positive integer limits are clamped with a notice showing the applied limit and, when the page advances and more results remain, the next offset. If a search, subject or edition page is empty below the reported total, retry that page. `OPENLIBRARY_CLAMP_LIMITS=false` restores schema rejection above 100 rows. Text and structured output carry the same complete domain data, including arrays and numeric precision.
 
-Catalog answers can be served from an in-process cache — records for up to 24 h, edition, author-works, and full-text pages for up to 1 h, searches and subjects for up to 15 min — while `include_availability` is always read live.
+Catalog answers can be served from an in-process cache — records for up to 24 h, edition, author-works, and full-text pages for up to 1 h, searches and subjects for up to 15 min — while `include_availability` is always read live. Work, author and edition details, edition lists, author bibliographies and both record resources include `revision` and `last_modified` when recorded. These identify the catalog record as fetched, so a cached copy can predate the latest edit.
 
 ### `openlibrary_search_books` <sub>tool</sub>
 
-- Free-text query with Solr field prefixes (`title:`, `author:`, `subject:`, `publisher:`, `isbn:`, `language:`, plus `ia:<ia_identifier>`, `author_key:<author_id>`, `first_publish_year:[1900 TO 1950]`, `ebook_access:public`) or dedicated filter parameters; 1–1000 results per page (default 10), offset pagination
+- Free-text query with Solr field prefixes (`title:`, `author:`, `subject:`, `publisher:`, `isbn:`, `language:`, plus `key:("/works/<work_id>")`, `ia:<ia_identifier>`, `author_key:<author_id>`, `first_publish_year:[1900 TO 1950]`, `ebook_access:public`) or dedicated filter parameters; 1–1000 results per page (default 10), offset pagination
 - Use `query` for free text. The Open Library API spelling `q` also works. Sending both fails before any request, even when their values match
 - A search needs at least one non-blank `query`, `title`, `author`, `subject`, `publisher`, or `isbn`; blank criteria count as absent, and `language` or `sort` alone fails as `no_search_criteria` before any request
-- `sort`: `relevance` (default), `new`, `old`, `rating`, `editions`
+- An ISBN that becomes blank after stripping hyphens fails as `unsearchable_filter`. Omit it or supply a complete ISBN. Other unusual ISBNs and symbol-only filters can reach the index with a warning
+- `sort`: `relevance` (default), `new`, `old`, `rating`, `editions`. `rating` uses Open Library’s `ratings_sortable` score, which accounts for vote count and distribution. A higher `ratings_average` can rank lower. Book and author searches report `ratings_count` when known and omit the average for unrated records
 - `language` accepts a 3-letter MARC code, an ISO 639-2/T code (`deu`, `fra`, …) in any case, or a translatable 2-letter ISO code; a code that is neither a MARC code nor an Open Library language record fails as `unknown_language_code` rather than silently matching nothing. Chinese is indexed under both `chi` and `cmn`
-- `include_availability` adds live Internet Archive borrow/read status, off by default, at the cost of one additional search request per 100 returned works with an Internet Archive scan; flags Open Library leaves out are omitted rather than reported as `false`, and `availability: null` means none was returned for the work. A lookup that does not complete never fails the search: those works read `null` and the notice names them as unknown
-- Returns work-level records with edition counts, cover IDs, subjects, and Internet Archive identifiers
+- `include_availability` adds live Internet Archive borrow/read status, off by default. Each group of up to 100 records with scans needs one additional search request before retries. Missing flags stay absent. An incomplete lookup, including a missing row for a requested key, leaves `availability: null` and a notice naming the affected records. A record without a scan also returns `null`
+- `availability.ia_identifier` identifies the scan checked, even on an error if supplied. It can differ from the selected edition’s scan. `is_printdisabled` is present only when the lookup supplies the flag without an error
+- Returns work-level records with edition counts, cover IDs, subjects, and Internet Archive identifiers. Book and subject results keep the index key in `work_id`. For an OL…M key, pass the accompanying `edition_id` to `openlibrary_get_edition` with `id_type: "olid"`. Only OL…W keys work with work lookups
 - Optional `matching_edition` and `matching_edition_count` preserve the Search API's selected edition and matching count. The selected edition is provider-ranked; it does not prove that every unfielded search term matches that edition
 - A `*` wildcard goes at the end of a term (`story*`); a `query` term outside any field that begins with `*` (`*story`) fails as `leading_wildcard` before any request. Expanding the term across all default fields can exceed Open Library’s search deadline. Quoted phrases, fielded terms (`title:*story`, `subject:*story`), the `title` filter, and queries under three characters (which keep their 422 path to `invalid_search_query`) are sent unchanged
 - `invalid_search_query` reports upstream HTTP 422 validation with recovery guidance
@@ -89,7 +91,7 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 
 - List editions of a work by Work ID (OL…W), optionally `/works/`-prefixed; 1–1000 per page (default 10), offset pagination, with the requested `offset` echoed in the output; an offset at or past the total returns an empty page with a notice naming the last offset that returns a result
 - Same `work_id` validation as `openlibrary_get_work` — an ISBN resolves to its work through `openlibrary_get_edition` (`id_type: "isbn"`)
-- Returns ISBN-10/13, publishers, languages, page count, cover IDs, and edition OLIDs (OL…M), plus `physical_format`, `edition_name`, and the edition-level credits `subtitle`, `by_statement`, `contributors` (name and role), `contributions` (legacy credit strings), and `translated_from` (MARC language codes) when recorded, all verbatim
+- Returns ISBN-10/13, publishers, languages, numeric `page_count` and verbatim `pagination` when available independently, cover IDs, and edition OLIDs (OL…M), plus `physical_format`, `edition_name`, and the edition-level credits `subtitle`, `by_statement`, `contributors` (name and role), `contributions` (legacy credit strings), and `translated_from` (MARC language codes) when recorded, all verbatim
 - A merged work ID stays reachable — the editions of the canonical work come back under its ID in `work_id`, with an enrichment notice naming both IDs; a live work costs at most one request
 - `author_ids` lists the edition’s own author IDs in catalog order. An empty list means no usable IDs were recorded. For names and credits recovered from the parent work, use `openlibrary_get_edition`
 - `not_found` when the Work ID doesn't exist or its redirect chain reaches no work
@@ -104,15 +106,15 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 - Open Library answers a failure of its batch lookup exactly as it answers a miss, so an all-miss batch earns one retry before the identifiers are treated as absent
 - `upstream_unavailable` (retryable) when Open Library's batch lookup itself fails — an HTTP error status other than a rate limit, or an HTML page or other body that is not JSON — so an upstream outage never reads as a missing edition
 - Authors come inline — the edition's own credits, or ones marked `source: "work"` recovered from the parent work when the edition itself lists none; each distinct parent work and author is looked up once per batch; if those lookups fail, the batch still returns, and an enrichment notice names the editions whose authors are missing or shown by ID
-- Returns ISBN-10/13, OCLC, LCCN, LC call numbers, publishers, all cataloged `languages`, page count, cover IDs, parent work ID, and an Internet Archive `ebook_url` when one exists. The singular `language` remains the first cataloged language; `physical_format`, `edition_name`, and the credits `subtitle`, `by_statement`, `contributors`, `contributions`, and `translated_from` preserve the catalog's wording when present
+- Returns ISBN-10/13, OCLC, LCCN, LC call numbers, publishers, all cataloged `languages`, `page_count` and `pagination` when available independently, cover IDs, parent work ID, and an Internet Archive `ebook_url` when one exists. The singular `language` remains the first cataloged language; `physical_format`, `edition_name`, and the credits `subtitle`, `by_statement`, `contributors`, `contributions`, and `translated_from` preserve the catalog's wording when present
 - If no processed identifier resolves, the typed error also carries every `unprocessed` identifier in its data and recovery hint
 
 ---
 
 ### `openlibrary_search_authors` <sub>tool</sub>
 
-- Search by name — partial and alternate names match; 1–1000 per page (default 10), offset pagination; a blank query fails as `no_search_criteria`
-- Returns Author ID (OL…A), alternate names, birth/death dates, top work, work count, top subjects, and average rating
+- Search by name — partial and alternate names match; 1–2500 per page (default 10), offset pagination; a blank query fails as `no_search_criteria`
+- Returns Author ID (OL…A), alternate names, birth/death dates, top work, indexed `work_count`, top subjects and ratings. Even with an indexed zero, check `openlibrary_get_author_works` before concluding that an author has no cataloged works. Incomplete counts fail as `incomplete_author_search`
 
 ---
 
@@ -138,9 +140,10 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 
 - Subject name is trimmed, lowercased, and normalized from whitespace to underscores; 1–1000 per page (default 12), offset pagination, with the requested `offset` echoed in the output; an offset at or past the total carries a past-end notice
 - A `place:`, `person:`, or `time:` prefix browses a place, person, or period, taking a value from `openlibrary_get_work`'s `subject_places`, `subject_people`, or `subject_times` verbatim (`place:London (England)`); whitespace after the prefix is dropped
-- Blank input fails as `invalid_subject` before any request
-- Returns canonical subject name, normalized subject key, `subject_type` (`place`, `person`, `time`, or `subject`), total work count, and per-work author names, edition count, and cover ID
-- Empty results carry a recovery notice suggesting a different word form, synonym, or broader term — subject tags are user-contributed and inconsistent
+- `invalid_subject` rejects a key with no searchable value after normalization, including an empty browse prefix. A missing or invalid count, a malformed list or a positive count without a list raises `upstream_unavailable`
+- Returns Open Library’s subject echo, normalized subject key, `subject_type` (`place`, `person`, `time`, or `subject`), total work count, and per-work author names, edition count, and cover ID
+- When recorded, `first_publish_year`, `has_fulltext`, `public_scan`, `ia_identifier` and `lending_edition` describe the catalog entry. Check current access with `openlibrary_search_books` using `query` of `key:("/works/<work_id>")` and `include_availability: true`
+- A zero count carries a recovery notice suggesting a different word form, synonym, or broader term — subject tags are user-contributed and inconsistent
 
 ---
 
@@ -148,8 +151,9 @@ Catalog answers can be served from an in-process cache — records for up to 24 
 
 - Full-text search across Internet Archive's scanned book text — the only tool that answers "which book contains this passage?"; quote a phrase for an exact match, unquoted terms match independently
 - Usually takes 10–30 s against the live index, far above the metadata tools — reach for it deliberately, not as a general book search
-- 1–100 results per page (default 10), offset pagination; each result carries a relevance score comparable only within its own result set. The full-text index serves only its first 10,000 results: a page that would run past them is shortened with a notice, and an offset of 10000 or more fails as `offset_past_result_window`. A blank query fails as `no_search_criteria`
+- 1–100 results per page (default 10), offset pagination; each result carries a relevance score comparable only within its own result set. The full-text index serves only its first 10,000 results: a page that would run past them is shortened. Even an exact fit warns when more hits rank beyond the window. An offset of 10000 or more fails as `offset_past_result_window`. A blank query fails as `no_search_criteria`
 - Results key on Internet Archive `ia_identifier`, not Open Library work IDs — pass it to `openlibrary_search_books` as query `ia:<ia_identifier>` to reach the work and, in `matching_edition`, the edition holding that scan
+- `total` and `totalCount` count hits. Pages can overlap or skip items as rankings change. Count distinct `ia_identifier` values for unique scans. A skipped hit without an identifier still consumes a position, so use the next offset in the notice when supplied
 - `upstream_unavailable` (retryable) when the index answers without a result set, so a failed search never reads as "no book contains this"
 - An answer the index gave only in part (a timed-out search or failed index shards) returns its hits with a notice that the matches and total may be short and a retry may return more; a partial answer with no hits never claims that no book contains the passage
 
@@ -241,7 +245,7 @@ For Docker or a source build, see [Running the server](#running-the-server).
 | `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1` | `in-memory` |
 | `OPENLIBRARY_USER_AGENT` | User-Agent sent with all Open Library API requests. Include a contact email per community convention. | `openlibrary-mcp-server casey@caseyjhand.com` |
-| `OPENLIBRARY_CLAMP_LIMITS` | Clamp page limits to each page tool's ceiling (1,000 rows; 100 for `openlibrary_search_inside`) and process the first 50 distinct edition identifiers, returning the remainder. `false` restores strict input bounds of 100 rows and 50 raw identifiers. | `true` |
+| `OPENLIBRARY_CLAMP_LIMITS` | Clamp page limits to each page tool's ceiling (1,000 rows, 2,500 for `openlibrary_search_authors`, 100 for `openlibrary_search_inside`) and process the first 50 distinct edition identifiers, returning the remainder. `false` restores strict input bounds of 100 rows and 50 raw identifiers. | `true` |
 | `OTEL_ENABLED` | Enable OpenTelemetry | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
